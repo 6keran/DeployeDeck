@@ -24,6 +24,7 @@ import { api, getApiBase, getSocketUrl } from "@/lib/api";
 import { formatBytes, formatUptime } from "@/lib/format";
 import type { SettingsResponse } from "@/lib/types";
 import PageHeader from "@/components/page-header";
+import NotificationWebhooksPanel from "@/components/notification-webhooks-panel";
 import { useToast } from "@/components/toast-provider";
 
 function CopyField({ label, value }: { label: string; value: string }) {
@@ -145,12 +146,15 @@ const WEBHOOK_STEPS = [
 
 export default function SettingsView() {
   const { pushToast } = useToast();
+  const [tab, setTab] = useState<"general" | "notifications">("general");
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [pruning, setPruning] = useState(false);
+  const [lastPruneMessage, setLastPruneMessage] = useState<string | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -209,6 +213,29 @@ export default function SettingsView() {
     }
   };
 
+  const pruneImages = async () => {
+    setPruning(true);
+    try {
+      const result = await api.pruneDockerImages();
+      if (!mountedRef.current) return;
+      setLastPruneMessage(result.message);
+      pushToast({
+        type: "success",
+        title: "Docker images pruned",
+        message: `Reclaimed ${result.reclaimedSpace}.`,
+      });
+    } catch (pruneError) {
+      if (!mountedRef.current) return;
+      pushToast({
+        type: "error",
+        title: "Docker prune failed",
+        message: pruneError instanceof Error ? pruneError.message : "Could not prune unused images.",
+      });
+    } finally {
+      if (mountedRef.current) setPruning(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -227,14 +254,48 @@ export default function SettingsView() {
         }
       />
 
-      <div className="flex items-start gap-2.5 rounded-lg border border-line bg-white/[0.015] px-4 py-3">
-        <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-dim" />
-        <p className="text-[11.5px] leading-5 text-muted">
-          Values come from host environment variables. Edit{" "}
-          <code className="font-mono text-[11px] text-fg">backend/.env</code> and restart the
-          backend to apply changes.
-        </p>
+      <div
+        role="tablist"
+        aria-label="Portal settings sections"
+        className="inline-flex items-center gap-0.5 rounded-md border border-line bg-[#0a0b0d] p-0.5"
+      >
+        {(
+          [
+            { id: "general", label: "General & Runtime" },
+            { id: "notifications", label: "Notifications" },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.id}
+            onClick={() => setTab(item.id)}
+            className={`h-7 rounded px-3 text-[11.5px] font-medium transition ${
+              tab === item.id ? "bg-raised text-fg" : "text-muted hover:text-fg"
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
       </div>
+
+      {tab === "notifications" ? (
+        <NotificationWebhooksPanel
+          projectId={null}
+          title="Global Notification Webhooks"
+          description="Receive alerts across all projects in Discord, Slack, or any HTTP webhook endpoint."
+        />
+      ) : (
+        <>
+          <div className="flex items-start gap-2.5 rounded-lg border border-line bg-white/[0.015] px-4 py-3">
+            <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-dim" />
+            <p className="text-[11.5px] leading-5 text-muted">
+              Values come from host environment variables. Edit{" "}
+              <code className="font-mono text-[11px] text-fg">backend/.env</code> and restart the
+              backend to apply changes.
+            </p>
+          </div>
 
       {error ? (
         <div className="flex items-center gap-2 rounded-lg border border-danger/20 bg-danger/[0.05] px-4 py-2.5">
@@ -426,6 +487,40 @@ export default function SettingsView() {
               </div>
             </section>
 
+            <section className="panel overflow-hidden">
+              <div className="panel-header">
+                <div>
+                  <h2 className="panel-title">Docker maintenance</h2>
+                  <p className="panel-caption mt-0.5">Free disk space from dangling or unused images</p>
+                </div>
+                <HardDrive className="h-4 w-4 text-dim" strokeWidth={1.8} />
+              </div>
+              <div className="space-y-3 p-4">
+                <p className="text-[11px] leading-5 text-muted">
+                  Runs <code className="font-mono text-fg">docker image prune -f</code> to reclaim disk
+                  space on this server without stopping running containers.
+                </p>
+                {lastPruneMessage ? (
+                  <p className="rounded border border-accent/20 bg-accent/[0.06] px-2.5 py-1.5 font-mono text-[10.5px] text-accent">
+                    {lastPruneMessage}
+                  </p>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => void pruneImages()}
+                  disabled={pruning}
+                  className="btn-secondary h-7 px-3 text-[11px]"
+                >
+                  {pruning ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3 w-3" />
+                  )}
+                  {pruning ? "Pruning…" : "Prune Unused Docker Images"}
+                </button>
+              </div>
+            </section>
+
             <section className="overflow-hidden rounded-lg border border-danger/20 bg-danger/[0.025]">
               <div className="border-b border-danger/15 px-4 py-2.5">
                 <div className="flex items-center gap-2">
@@ -478,6 +573,8 @@ export default function SettingsView() {
           </div>
         </div>
       ) : null}
+        </>
+      )}
     </div>
   );
 }

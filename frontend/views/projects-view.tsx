@@ -15,8 +15,10 @@ import { useToast } from "@/components/toast-provider";
 
 export default function ProjectsView({
   onOpenLogs,
+  onSelectProject,
 }: {
   onOpenLogs: (deployment: Deployment) => void;
+  onSelectProject?: (project: Project) => void;
 }) {
   const { socket } = useSocket();
   const { pushToast } = useToast();
@@ -267,6 +269,7 @@ export default function ProjectsView({
               onDeploy={requestDeploy}
               onDelete={removeProject}
               onOpenLogs={onOpenLogs}
+              onSelectProject={onSelectProject}
             />
           ))}
         </section>

@@ -1,19 +1,22 @@
 "use client";
 
-import { ChevronRight, Menu, RefreshCw, TriangleAlert } from "lucide-react";
+import { ChevronRight, LogOut, Menu, RefreshCw, TriangleAlert, User } from "lucide-react";
 import { useState } from "react";
 import { VIEW_META } from "@/lib/navigation";
-import type { ServerStats, ViewId } from "@/lib/types";
+import type { AuthUser, ServerStats, ViewId } from "@/lib/types";
 import NotificationBell from "./notification-bell";
 
 interface HeaderProps {
   view: ViewId;
+  projectName?: string | null;
+  user?: AuthUser | null;
   stats: ServerStats | null;
   statsError: string | null;
   connected: boolean;
   connectionError: string | null;
   onMenuClick: () => void;
   onRetryStats: () => void;
+  onLogout?: () => void;
 }
 
 function toneFor(value: number | null): string {
@@ -50,12 +53,15 @@ function MiniMetric({
 
 export default function Header({
   view,
+  projectName,
+  user,
   stats,
   statsError,
   connected,
   connectionError,
   onMenuClick,
   onRetryStats,
+  onLogout,
 }: HeaderProps) {
   const meta = VIEW_META[view];
   const [retrying, setRetrying] = useState(false);
@@ -82,12 +88,19 @@ export default function Header({
           <span className="hidden text-dim sm:inline">DeployDeck</span>
           <ChevronRight className="hidden h-3 w-3 text-line-strong sm:inline" />
           <span className="truncate font-medium text-fg">{meta.label}</span>
+          {projectName ? (
+            <>
+              <ChevronRight className="h-3 w-3 text-line-strong" />
+              <span className="truncate font-mono text-accent">{projectName}</span>
+            </>
+          ) : null}
         </div>
 
         <div className="ml-auto flex items-center gap-3">
           <div className="hidden items-center gap-4 border-r border-line pr-4 lg:flex">
             <MiniMetric label="CPU" value={stats?.cpuUsage ?? null} />
             <MiniMetric label="RAM" value={stats?.memoryUsage ?? null} />
+            <MiniMetric label="DISK" value={stats?.diskUsage ?? null} />
           </div>
 
           <span
@@ -105,6 +118,26 @@ export default function Header({
           </span>
 
           <NotificationBell />
+
+          {user ? (
+            <div className="hidden items-center gap-2 border-l border-line pl-3 sm:flex">
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-panel px-2 py-1 font-mono text-[10.5px] text-muted">
+                <User className="h-3 w-3 text-accent" />
+                {user.username}
+              </span>
+              {onLogout ? (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="icon-btn h-7 w-7 hover:border-danger/30 hover:text-danger"
+                  title="Sign out"
+                  aria-label="Sign out"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </div>
 

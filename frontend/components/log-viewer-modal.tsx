@@ -10,6 +10,7 @@ import {
   Loader2,
   RefreshCw,
   ScrollText,
+  Search,
   Terminal,
   X,
 } from "lucide-react";
@@ -80,6 +81,7 @@ export default function LogViewerModal({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -219,6 +221,12 @@ export default function LogViewerModal({
   };
 
   const isLive = shown?.status === "queued" || shown?.status === "running";
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const visibleLines = normalizedQuery
+    ? lines
+        .map((line, index) => ({ line, lineNumber: index + 1 }))
+        .filter((item) => item.line.text.toLowerCase().includes(normalizedQuery))
+    : lines.map((line, index) => ({ line, lineNumber: index + 1 }));
 
   return (
     <Modal
@@ -279,7 +287,17 @@ export default function LogViewerModal({
                 {formatDateTime(shown.createdAt)}
               </span>
             ) : null}
-            <div className="ml-auto flex items-center gap-1.5">
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <div className="relative w-44 sm:w-56">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-dim" />
+                <input
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  placeholder="Filter logs..."
+                  aria-label="Filter build logs"
+                  className="input-field h-7 pl-7 text-[11px]"
+                />
+              </div>
               <button
                 type="button"
                 onClick={() => setReloadTick((tick) => tick + 1)}
@@ -344,24 +362,28 @@ export default function LogViewerModal({
                 <Loader2 className="h-5 w-5 animate-spin text-accent" />
                 <p className="text-[11px]">Loading build output…</p>
               </div>
-            ) : lines.length === 0 ? (
+            ) : visibleLines.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
                 <span className="grid h-10 w-10 place-items-center rounded-lg border border-line bg-raised text-dim">
                   <ScrollText className="h-4 w-4" />
                 </span>
                 <p className="text-[11.5px] text-muted">
-                  {isLive ? "Waiting for pipeline output…" : "This deployment has no saved output"}
+                  {lines.length === 0
+                    ? isLive
+                      ? "Waiting for pipeline output…"
+                      : "This deployment has no saved output"
+                    : "No log lines match the filter"}
                 </p>
               </div>
             ) : (
               <div className="min-w-0">
-                {lines.map((line, index) => (
+                {visibleLines.map(({ line, lineNumber }) => (
                   <div
-                    key={`${index}-${line.text.slice(0, 24)}`}
+                    key={`${lineNumber}-${line.text.slice(0, 24)}`}
                     className="group flex gap-3 px-3 hover:bg-white/[0.022] sm:px-4"
                   >
                     <span className="w-8 shrink-0 select-none pt-0.5 text-right font-mono text-[10px] leading-[1.65] tabular-nums text-[#3c3f48] group-hover:text-dim">
-                      {index + 1}
+                      {lineNumber}
                     </span>
                     <span className={`log-line min-w-0 flex-1 ${lineColor(line)}`}>{line.text}</span>
                   </div>

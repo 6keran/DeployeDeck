@@ -2,6 +2,7 @@ import "dotenv/config";
 import express, { NextFunction, Request, Response } from "express";
 import cors from "cors";
 import http from "http";
+import dns from "dns";
 import os from "os";
 import fs from "fs";
 import fsp from "fs/promises";
@@ -108,14 +109,94 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_deployments_created ON deployments(created_at);
   CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at);
   CREATE INDEX IF NOT EXISTS idx_project_env_vars_project ON project_env_vars(project_id);
+
+  CREATE TABLE IF NOT EXISTS project_analytics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    method TEXT NOT NULL DEFAULT 'GET',
+    status_code INTEGER NOT NULL DEFAULT 200,
+    response_time_ms INTEGER NOT NULL DEFAULT 0,
+    user_agent TEXT NOT NULL DEFAULT '',
+    referrer TEXT NOT NULL DEFAULT '',
+    ip_hash TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'admin',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS project_domains (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    domain TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    ssl_enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS notification_webhooks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER,
+    name TEXT NOT NULL DEFAULT 'Webhook',
+    provider TEXT NOT NULL DEFAULT 'custom',
+    url TEXT NOT NULL,
+    on_success INTEGER NOT NULL DEFAULT 1,
+    on_failure INTEGER NOT NULL DEFAULT 1,
+    on_container_stop INTEGER NOT NULL DEFAULT 1,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_project_analytics_project_time
+    ON project_analytics(project_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_project_domains_project
+    ON project_domains(project_id);
+  CREATE INDEX IF NOT EXISTS idx_notification_webhooks_project
+    ON notification_webhooks(project_id);
 `);
+
+function ensureColumn(table: string, column: string, definition: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!columns.some((col) => col.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+ensureColumn("projects", "root_dir", "TEXT NOT NULL DEFAULT '.'");
+ensureColumn("projects", "dockerfile_path", "TEXT NOT NULL DEFAULT 'Dockerfile'");
+ensureColumn("projects", "host_port", "INTEGER");
+ensureColumn("projects", "restart_policy", "TEXT NOT NULL DEFAULT 'unless-stopped'");
+ensureColumn("projects", "use_build_cache", "INTEGER NOT NULL DEFAULT 1");
+ensureColumn("projects", "webhook_secret", "TEXT");
+ensureColumn("projects", "framework", "TEXT");
+ensureColumn("projects", "health_check_path", "TEXT NOT NULL DEFAULT '/'");
+ensureColumn("projects", "health_check_timeout", "INTEGER NOT NULL DEFAULT 30");
+
+const missingSecretProjects = db
+  .prepare("SELECT id FROM projects WHERE webhook_secret IS NULL OR webhook_secret = ''")
+  .all() as Array<{ id: number }>;
+for (const row of missingSecretProjects) {
+  db.prepare("UPDATE projects SET webhook_secret = ? WHERE id = ?").run(
+    crypto.randomBytes(24).toString("hex"),
+    row.id,
+  );
+}
 
 // App / socket / docker
 
 const app = express();
 const httpServer = http.createServer(app);
 const io = new SocketIOServer(httpServer, {
-  cors: { origin: "*", methods: ["GET", "POST"] },
+  cors: { origin: true, credentials: true, methods: ["GET", "POST"] },
 });
 
 const docker = new Docker({ socketPath: DOCKER_SOCKET, timeout: 10_000 });
@@ -123,6 +204,7 @@ const docker = new Docker({ socketPath: DOCKER_SOCKET, timeout: 10_000 });
 app.use(
   cors({
     origin: true,
+    credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "X-GitHub-Event", "X-Hub-Signature-256"],
   }),
@@ -138,6 +220,209 @@ app.use(
 );
 
 app.disable("x-powered-by");
+app.set("trust proxy", 1);
+
+// Authentication helpers (scrypt + HS256 JWT in HTTP-only cookie)
+
+const AUTH_COOKIE_NAME = "deploydeck_session";
+const AUTH_COOKIE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
+const AUTH_SECRET_FILE = path.join(DATA_DIR, "auth-secret.txt");
+
+function loadOrCreateJwtSecret(): string {
+  const envSecret = (process.env.JWT_SECRET || "").trim();
+  if (envSecret) return envSecret;
+  try {
+    const existing = fs.readFileSync(AUTH_SECRET_FILE, "utf8").trim();
+    if (existing.length >= 32) return existing;
+  } catch {
+    // Generate once below.
+  }
+  const generated = crypto.randomBytes(48).toString("hex");
+  fs.writeFileSync(AUTH_SECRET_FILE, `${generated}\n`, { encoding: "utf8", mode: 0o600 });
+  fs.chmodSync(AUTH_SECRET_FILE, 0o600);
+  return generated;
+}
+
+const AUTH_JWT_SECRET = loadOrCreateJwtSecret();
+
+interface AuthUser {
+  id: number;
+  username: string;
+  role: string;
+  createdAt: string;
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split(":");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const expectedBuf = Buffer.from(expectedHex, "hex");
+  const actualBuf = crypto.scryptSync(password, salt, expectedBuf.length);
+  return actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
+
+function base64UrlEncode(input: Buffer | string): string {
+  return Buffer.from(input)
+    .toString("base64")
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+}
+
+function base64UrlDecode(input: string): string {
+  const pad = input.length % 4 === 0 ? "" : "=".repeat(4 - (input.length % 4));
+  const base64 = input.replace(/-/g, "+").replace(/_/g, "/") + pad;
+  return Buffer.from(base64, "base64").toString("utf8");
+}
+
+function signJwt(payload: { sub: number; username: string; role: string }): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const body = base64UrlEncode(
+    JSON.stringify({
+      ...payload,
+      iat: nowSec,
+      exp: nowSec + AUTH_COOKIE_MAX_AGE_SECONDS,
+    }),
+  );
+  const sig = base64UrlEncode(
+    crypto.createHmac("sha256", AUTH_JWT_SECRET).update(`${header}.${body}`).digest(),
+  );
+  return `${header}.${body}.${sig}`;
+}
+
+function verifyJwt(token: string): { sub: number; username: string; role: string } | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const [header, body, sig] = parts;
+    const expectedSig = base64UrlEncode(
+      crypto.createHmac("sha256", AUTH_JWT_SECRET).update(`${header}.${body}`).digest(),
+    );
+    const sigBuf = Buffer.from(sig);
+    const expectedBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+    const parsed = JSON.parse(base64UrlDecode(body)) as {
+      sub?: number;
+      username?: string;
+      role?: string;
+      exp?: number;
+    };
+    if (!parsed.sub || !parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return {
+      sub: Number(parsed.sub),
+      username: String(parsed.username || ""),
+      role: String(parsed.role || "admin"),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (name) {
+      try {
+        out[name] = decodeURIComponent(val);
+      } catch {
+        out[name] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function getAuthenticatedUserFromHeaders(
+  cookieHeader: string | undefined,
+  authHeader: string | undefined,
+): AuthUser | null {
+  let token = "";
+  if (authHeader && authHeader.toLowerCase().startsWith("bearer ")) {
+    token = authHeader.slice(7).trim();
+  }
+  if (!token) {
+    token = parseCookies(cookieHeader)[AUTH_COOKIE_NAME] || "";
+  }
+  if (!token) return null;
+  const claims = verifyJwt(token);
+  if (!claims) return null;
+  const user = db
+    .prepare("SELECT id, username, role, created_at AS createdAt FROM users WHERE id = ?")
+    .get(claims.sub) as AuthUser | undefined;
+  return user ?? null;
+}
+
+function setSessionCookie(res: Response, token: string): void {
+  const isSecure = process.env.COOKIE_SECURE === "true";
+  const parts = [
+    `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    "Path=/",
+    `Max-Age=${AUTH_COOKIE_MAX_AGE_SECONDS}`,
+    "HttpOnly",
+    "SameSite=Lax",
+  ];
+  if (isSecure) parts.push("Secure");
+  res.setHeader("Set-Cookie", parts.join("; "));
+}
+
+function clearSessionCookie(res: Response): void {
+  const isSecure = process.env.COOKIE_SECURE === "true";
+  const parts = [
+    `${AUTH_COOKIE_NAME}=`,
+    "Path=/",
+    "Max-Age=0",
+    "HttpOnly",
+    "SameSite=Lax",
+  ];
+  if (isSecure) parts.push("Secure");
+  res.setHeader("Set-Cookie", parts.join("; "));
+}
+
+function userCount(): number {
+  const row = db.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number };
+  return Number(row.count) || 0;
+}
+
+app.use("/api", (req: Request & { authUser?: AuthUser }, res, next) => {
+  if (
+    req.method === "OPTIONS" ||
+    req.path === "/health" ||
+    req.path.startsWith("/auth/") ||
+    req.path.startsWith("/webhooks/") ||
+    req.path === "/analytics/collect"
+  ) {
+    next();
+    return;
+  }
+
+  const user = getAuthenticatedUserFromHeaders(req.headers.cookie, req.get("authorization"));
+  if (!user) {
+    res.status(401).json({
+      error: "Authentication required.",
+      initialized: userCount() > 0,
+    });
+    return;
+  }
+  req.authUser = user;
+  next();
+});
 
 // Types
 
@@ -152,6 +437,15 @@ interface ProjectRecord {
   testCommand: string | null;
   dockerImage: string | null;
   containerPort: number;
+  hostPort: number | null;
+  rootDir: string;
+  dockerfilePath: string;
+  restartPolicy: string;
+  useBuildCache: boolean;
+  webhookSecret: string | null;
+  framework: string | null;
+  healthCheckPath: string;
+  healthCheckTimeout: number;
   imageBase: string;
   currentDeploymentId: number | null;
   createdAt: string;
@@ -159,6 +453,8 @@ interface ProjectRecord {
   currentDeploymentStatus: string | null;
   currentDeploymentImage: string | null;
   currentHostPort: number | null;
+  currentCommitSha: string | null;
+  currentCommitMessage: string | null;
 }
 
 interface DeploymentRecord {
@@ -256,6 +552,14 @@ interface CreateProjectInput {
   testCommand: string | null;
   dockerImage: string | null;
   containerPort: number;
+  hostPort: number | null;
+  rootDir: string;
+  dockerfilePath: string;
+  restartPolicy: string;
+  useBuildCache: boolean;
+  webhookSecret: string;
+  healthCheckPath: string;
+  healthCheckTimeout: number;
   imageBase: string;
 }
 
@@ -423,6 +727,60 @@ function normalizeDockerImage(input: unknown): string | null {
   return value;
 }
 
+const VALID_RESTART_POLICIES = new Set(["unless-stopped", "always", "on-failure", "no"]);
+
+function normalizeRelativeSubpath(
+  input: unknown,
+  fallback: string,
+  label: string,
+): string {
+  const raw = String(input ?? "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/+|\/+$/g, "");
+  if (!raw || raw === ".") return fallback;
+  if (raw.includes("\0") || path.isAbsolute(raw) || /^[A-Za-z]:/.test(raw)) {
+    throw new HttpError(400, `${label} must be a relative path inside the repository.`);
+  }
+  const segments = raw.split("/").filter(Boolean);
+  if (segments.some((seg) => seg === "..")) {
+    throw new HttpError(400, `${label} cannot contain ".." path traversal.`);
+  }
+  return segments.join("/");
+}
+
+function normalizeHostPort(input: unknown): number | null {
+  if (input === undefined || input === null || String(input).trim() === "") return null;
+  const parsed = Number(input);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new HttpError(400, "Host port must be empty (auto) or an integer between 1 and 65535.");
+  }
+  return parsed;
+}
+
+function normalizeRestartPolicy(input: unknown): string {
+  const value = String(input ?? "unless-stopped").trim().toLowerCase() || "unless-stopped";
+  if (!VALID_RESTART_POLICIES.has(value)) {
+    throw new HttpError(
+      400,
+      'Restart policy must be one of "unless-stopped", "always", "on-failure", or "no".',
+    );
+  }
+  return value;
+}
+
+function resolveWithin(baseDir: string, relativePath: string, label: string): string {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, relativePath);
+  if (
+    resolvedTarget !== resolvedBase &&
+    !resolvedTarget.startsWith(`${resolvedBase}${path.sep}`)
+  ) {
+    throw new HttpError(400, `${label} must stay within the cloned repository.`);
+  }
+  return resolvedTarget;
+}
+
 function toImageBase(name: string): string {
   const base = name
     .toLowerCase()
@@ -458,16 +816,47 @@ const PROJECT_SELECT = `
     p.test_command AS testCommand,
     p.docker_image AS dockerImage,
     p.container_port AS containerPort,
+    p.host_port AS hostPort,
+    p.root_dir AS rootDir,
+    p.dockerfile_path AS dockerfilePath,
+    p.restart_policy AS restartPolicy,
+    p.use_build_cache AS useBuildCacheRaw,
+    p.webhook_secret AS webhookSecret,
+    p.framework,
+    p.health_check_path AS healthCheckPath,
+    p.health_check_timeout AS healthCheckTimeout,
     p.image_base AS imageBase,
     p.current_deployment_id AS currentDeploymentId,
     p.created_at AS createdAt,
     p.last_deployed_at AS lastDeployedAt,
     d.status AS currentDeploymentStatus,
     d.image AS currentDeploymentImage,
-    d.host_port AS currentHostPort
+    d.host_port AS currentHostPort,
+    d.commit_sha AS currentCommitSha,
+    d.commit_message AS currentCommitMessage
   FROM projects p
   LEFT JOIN deployments d ON d.id = p.current_deployment_id
 `;
+
+interface RawProjectRow extends Omit<ProjectRecord, "useBuildCache"> {
+  useBuildCacheRaw?: number | boolean | null;
+}
+
+function hydrateProjectRow(row: RawProjectRow): ProjectRecord {
+  const { useBuildCacheRaw, ...rest } = row;
+  return {
+    ...rest,
+    rootDir: rest.rootDir || ".",
+    dockerfilePath: rest.dockerfilePath || "Dockerfile",
+    restartPolicy: rest.restartPolicy || "unless-stopped",
+    hostPort: rest.hostPort ?? null,
+    webhookSecret: rest.webhookSecret ?? null,
+    framework: rest.framework ?? null,
+    healthCheckPath: rest.healthCheckPath || "/",
+    healthCheckTimeout: Number(rest.healthCheckTimeout) || 30,
+    useBuildCache: useBuildCacheRaw === undefined || useBuildCacheRaw === null ? true : Boolean(useBuildCacheRaw),
+  };
+}
 
 const DEPLOYMENT_SELECT = `
   SELECT
@@ -493,19 +882,35 @@ const DEPLOYMENT_SELECT = `
 `;
 
 function listProjects(): ProjectRecord[] {
-  return db
+  const rows = db
     .prepare(`${PROJECT_SELECT} ORDER BY p.created_at DESC, p.id DESC`)
-    .all() as ProjectRecord[];
+    .all() as RawProjectRow[];
+  return rows.map(hydrateProjectRow);
 }
 
 function getProject(id: number): ProjectRecord | undefined {
-  return db.prepare(`${PROJECT_SELECT} WHERE p.id = ?`).get(id) as ProjectRecord | undefined;
+  const row = db.prepare(`${PROJECT_SELECT} WHERE p.id = ?`).get(id) as RawProjectRow | undefined;
+  return row ? hydrateProjectRow(row) : undefined;
 }
 
 function getProjectByRepoUrl(repoUrl: string): ProjectRecord | undefined {
-  return db
+  const row = db
     .prepare(`${PROJECT_SELECT} WHERE lower(p.repo_url) = lower(?) LIMIT 1`)
-    .get(repoUrl) as ProjectRecord | undefined;
+    .get(repoUrl) as RawProjectRow | undefined;
+  return row ? hydrateProjectRow(row) : undefined;
+}
+
+function getProjectBySlugOrId(slug: string): ProjectRecord | undefined {
+  const trimmed = slug.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const byId = getProject(Number(trimmed));
+    if (byId) return byId;
+  }
+  const row = db
+    .prepare(`${PROJECT_SELECT} WHERE lower(p.image_base) = lower(?) LIMIT 1`)
+    .get(trimmed) as RawProjectRow | undefined;
+  return row ? hydrateProjectRow(row) : undefined;
 }
 
 function getProjectOrThrow(id: number): ProjectRecord {
@@ -799,6 +1204,28 @@ async function buildStats() {
   const usedMemory = totalMemory - freeMemory;
   const memoryUsage = totalMemory > 0 ? (usedMemory / totalMemory) * 100 : 0;
 
+  let diskTotal: number | null = null;
+  let diskUsed: number | null = null;
+  let diskFree: number | null = null;
+  let diskUsage: number | null = null;
+
+  try {
+    if (typeof fs.statfsSync === "function") {
+      const statfs = fs.statfsSync(DATA_DIR);
+      const bsize = Number(statfs.bsize || 0);
+      const blocks = Number(statfs.blocks || 0);
+      const bavail = Number(statfs.bavail ?? statfs.bfree ?? 0);
+      if (bsize > 0 && blocks > 0) {
+        diskTotal = bsize * blocks;
+        diskFree = bsize * Math.max(0, bavail);
+        diskUsed = Math.max(0, diskTotal - diskFree);
+        diskUsage = round((diskUsed / diskTotal) * 100, 1);
+      }
+    }
+  } catch {
+    // Disk telemetry is optional when statfsSync is unsupported.
+  }
+
   return {
     hostname: os.hostname(),
     platform: os.platform(),
@@ -812,6 +1239,10 @@ async function buildStats() {
     memoryUsed: usedMemory,
     memoryFree: freeMemory,
     memoryUsage: round(memoryUsage, 1),
+    diskTotal,
+    diskUsed,
+    diskFree,
+    diskUsage,
     uptime: Math.round(os.uptime()),
     processUptime: Math.round(process.uptime()),
     totalDeployments: counts.total,
@@ -908,7 +1339,7 @@ function isPortBindable(port: number): Promise<boolean> {
   });
 }
 
-async function allocateHostPort(): Promise<number> {
+async function allocateHostPort(preferredPort?: number | null): Promise<number> {
   const usedPorts = new Set<number>();
 
   try {
@@ -923,6 +1354,16 @@ async function allocateHostPort(): Promise<number> {
     // still validate the port with a real bind below.
   }
 
+  if (preferredPort !== undefined && preferredPort !== null) {
+    if (usedPorts.has(preferredPort) || reservedPorts.has(preferredPort) || !(await isPortBindable(preferredPort))) {
+      throw new Error(
+        `Configured host port ${preferredPort} is already in use. Choose another host port or switch back to auto-assign.`,
+      );
+    }
+    reservedPorts.add(preferredPort);
+    return preferredPort;
+  }
+
   for (let port = PORT_RANGE_START; port <= PORT_RANGE_END; port += 1) {
     if (usedPorts.has(port) || reservedPorts.has(port)) continue;
     if (await isPortBindable(port)) {
@@ -933,6 +1374,426 @@ async function allocateHostPort(): Promise<number> {
 
   throw new Error(
     `No free host port in range ${PORT_RANGE_START}-${PORT_RANGE_END}. Set PORT_RANGE_START and PORT_RANGE_END in the backend .env to a larger range.`,
+  );
+}
+
+function normalizeHealthCheckPath(input: unknown): string {
+  const raw = String(input ?? "/").trim() || "/";
+  const normalized = raw.startsWith("/") ? raw : `/${raw}`;
+  if (normalized.length > 200 || /[\r\n\0]/.test(normalized)) {
+    throw new HttpError(400, "Invalid health check path.");
+  }
+  return normalized;
+}
+
+function normalizeHealthCheckTimeout(input: unknown): number {
+  if (input === undefined || input === null || String(input).trim() === "") return 30;
+  const parsed = Number(input);
+  if (!Number.isInteger(parsed) || parsed < 5 || parsed > 300) {
+    throw new HttpError(400, "Health check timeout must be an integer between 5 and 300 seconds.");
+  }
+  return parsed;
+}
+
+function normalizeDomainName(input: unknown): string {
+  const raw = String(input ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "")
+    .replace(/:\d+$/, "");
+  if (
+    !raw ||
+    raw.length > 253 ||
+    !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(raw)
+  ) {
+    throw new HttpError(400, "Enter a valid domain name such as app.example.com.");
+  }
+  return raw;
+}
+
+function normalizeWebhookProvider(input: unknown, url: string): "discord" | "slack" | "custom" {
+  const explicit = String(input ?? "").trim().toLowerCase();
+  if (explicit === "discord" || explicit === "slack" || explicit === "custom") {
+    return explicit;
+  }
+  const lower = url.toLowerCase();
+  if (lower.includes("discord.com/api/webhooks") || lower.includes("discordapp.com/api/webhooks")) {
+    return "discord";
+  }
+  if (lower.includes("hooks.slack.com")) {
+    return "slack";
+  }
+  return "custom";
+}
+
+function validateWebhookUrl(input: unknown): string {
+  const raw = String(input ?? "").trim();
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error("Invalid protocol");
+    }
+    return parsed.toString();
+  } catch {
+    throw new HttpError(400, "Webhook URL must be a valid http:// or https:// URL.");
+  }
+}
+
+function isValidHostnameChar(value: string): boolean {
+  return /^[A-Za-z0-9._-]+$/.test(value);
+}
+
+let cachedPublicIp: { at: number; ip: string | null } | null = null;
+
+async function getServerPublicIp(): Promise<string | null> {
+  if (cachedPublicIp && Date.now() - cachedPublicIp.at < 300_000) {
+    return cachedPublicIp.ip;
+  }
+  let ip: string | null = null;
+  try {
+    const res = await fetch("https://api.ipify.org", { signal: AbortSignal.timeout(3_500) });
+    if (res.ok) {
+      const text = (await res.text()).trim();
+      if (/^[0-9a-fA-F:.]+$/.test(text)) ip = text;
+    }
+  } catch {
+    // Fall back to external OS interface below if offline.
+  }
+  if (!ip) {
+    const nets = os.networkInterfaces();
+    for (const entries of Object.values(nets)) {
+      for (const entry of entries || []) {
+        if (!entry.internal && entry.family === "IPv4") {
+          ip = entry.address;
+          break;
+        }
+      }
+      if (ip) break;
+    }
+  }
+  cachedPublicIp = { at: Date.now(), ip };
+  return ip;
+}
+
+interface NotificationWebhookRow {
+  id: number;
+  projectId: number | null;
+  name: string;
+  provider: string;
+  url: string;
+  onSuccess: number;
+  onFailure: number;
+  onContainerStop: number;
+  enabled: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function serializeNotificationWebhook(row: NotificationWebhookRow) {
+  return {
+    id: row.id,
+    projectId: row.projectId,
+    name: row.name,
+    provider: row.provider,
+    url: row.url,
+    onSuccess: Boolean(row.onSuccess),
+    onFailure: Boolean(row.onFailure),
+    onContainerStop: Boolean(row.onContainerStop),
+    enabled: Boolean(row.enabled),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function formatWebhookPayload(
+  provider: string,
+  event: "success" | "failure" | "container_stop" | "test",
+  ctx: {
+    projectName: string;
+    branch?: string;
+    commitMessage?: string | null;
+    commitSha?: string | null;
+    status: string;
+    duration?: string;
+    liveUrl?: string | null;
+    details?: string;
+  },
+) {
+  const title =
+    event === "success"
+      ? `Deployment succeeded: ${ctx.projectName}`
+      : event === "failure"
+        ? `Deployment failed: ${ctx.projectName}`
+        : event === "container_stop"
+          ? `Container stopped: ${ctx.projectName}`
+          : `Test notification: ${ctx.projectName}`;
+
+  const color =
+    event === "success" ? 0xa3e635 : event === "failure" ? 0xf87171 : event === "container_stop" ? 0xfbbf24 : 0x60a5fa;
+
+  const summaryLines = [
+    `Project: ${ctx.projectName}`,
+    ctx.branch ? `Branch: ${ctx.branch}` : null,
+    ctx.commitSha ? `Commit: ${ctx.commitSha.slice(0, 7)}${ctx.commitMessage ? ` — ${ctx.commitMessage}` : ""}` : ctx.commitMessage ? `Commit: ${ctx.commitMessage}` : null,
+    `Status: ${ctx.status}`,
+    ctx.duration ? `Duration: ${ctx.duration}` : null,
+    ctx.liveUrl ? `URL: ${ctx.liveUrl}` : null,
+    ctx.details ? `Details: ${ctx.details}` : null,
+  ].filter(Boolean);
+
+  if (provider === "discord") {
+    const fields = [
+      { name: "Project", value: ctx.projectName, inline: true },
+      { name: "Status", value: ctx.status, inline: true },
+      ...(ctx.branch ? [{ name: "Branch", value: ctx.branch, inline: true }] : []),
+      ...(ctx.duration ? [{ name: "Duration", value: ctx.duration, inline: true }] : []),
+      ...(ctx.commitMessage ? [{ name: "Commit", value: truncate(ctx.commitMessage, 140), inline: false }] : []),
+      ...(ctx.liveUrl ? [{ name: "Live URL", value: ctx.liveUrl, inline: false }] : []),
+      ...(ctx.details ? [{ name: "Details", value: truncate(ctx.details, 250), inline: false }] : []),
+    ];
+    return {
+      username: "DeployDeck",
+      embeds: [
+        {
+          title,
+          color,
+          fields,
+          timestamp: nowIso(),
+        },
+      ],
+    };
+  }
+
+  if (provider === "slack") {
+    return {
+      text: `${title}\n${summaryLines.join(" | ")}`,
+    };
+  }
+
+  return {
+    event,
+    project: ctx.projectName,
+    branch: ctx.branch ?? null,
+    commitSha: ctx.commitSha ?? null,
+    commitMessage: ctx.commitMessage ?? null,
+    status: ctx.status,
+    duration: ctx.duration ?? null,
+    url: ctx.liveUrl ?? null,
+    details: ctx.details ?? null,
+    timestamp: nowIso(),
+  };
+}
+
+async function sendWebhookToTarget(
+  webhook: ReturnType<typeof serializeNotificationWebhook>,
+  event: "success" | "failure" | "container_stop" | "test",
+  ctx: Parameters<typeof formatWebhookPayload>[2],
+): Promise<{ ok: boolean; statusCode: number; error?: string }> {
+  try {
+    const body = formatWebhookPayload(webhook.provider, event, ctx);
+    const res = await fetch(webhook.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(6_000),
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => "");
+      return {
+        ok: false,
+        statusCode: res.status,
+        error: `HTTP ${res.status}${txt ? `: ${truncate(txt, 140)}` : ""}`,
+      };
+    }
+    return { ok: true, statusCode: res.status };
+  } catch (error) {
+    return { ok: false, statusCode: 0, error: errorMessage(error) };
+  }
+}
+
+function dispatchNotificationWebhooks(
+  event: "success" | "failure" | "container_stop",
+  projectId: number,
+  ctx: Parameters<typeof formatWebhookPayload>[2],
+): void {
+  const column =
+    event === "success" ? "on_success" : event === "failure" ? "on_failure" : "on_container_stop";
+  const rows = db
+    .prepare(
+      `SELECT id, project_id AS projectId, name, provider, url,
+              on_success AS onSuccess, on_failure AS onFailure,
+              on_container_stop AS onContainerStop, enabled,
+              created_at AS createdAt, updated_at AS updatedAt
+       FROM notification_webhooks
+       WHERE enabled = 1 AND ${column} = 1 AND (project_id IS NULL OR project_id = ?)`,
+    )
+    .all(projectId) as NotificationWebhookRow[];
+
+  for (const row of rows) {
+    const webhook = serializeNotificationWebhook(row);
+    void sendWebhookToTarget(webhook, event, ctx).catch(() => undefined);
+  }
+}
+
+function buildFrameworkDockerfile(
+  buildContext: string,
+  preferredPort: number,
+): { framework: string; dockerfile: string; effectiveContainerPort: number } {
+  const pkgPath = path.join(buildContext, "package.json");
+  if (fs.existsSync(pkgPath)) {
+    let pkg: {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+      scripts?: Record<string, string>;
+    } = {};
+    try {
+      pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as typeof pkg;
+    } catch {
+      pkg = {};
+    }
+    const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+
+    if (deps.next) {
+      const port = preferredPort || 3000;
+      return {
+        framework: "Auto-detected (Next.js)",
+        effectiveContainerPort: port,
+        dockerfile: [
+          "FROM node:24-alpine",
+          "WORKDIR /app",
+          "COPY package*.json ./",
+          "RUN npm install",
+          "COPY . .",
+          "RUN npm run build",
+          `ENV PORT=${port}`,
+          `EXPOSE ${port}`,
+          'CMD ["npm", "start"]',
+        ].join("\n"),
+      };
+    }
+
+    if (deps.vite || deps["react-scripts"]) {
+      const outDir = deps.vite ? "dist" : "build";
+      const label = deps.vite ? "Auto-detected (Vite / React)" : "Auto-detected (React SPA)";
+      return {
+        framework: label,
+        effectiveContainerPort: 80,
+        dockerfile: [
+          "FROM node:24-alpine AS builder",
+          "WORKDIR /app",
+          "COPY package*.json ./",
+          "RUN npm install",
+          "COPY . .",
+          "RUN npm run build",
+          "",
+          "FROM nginx:alpine",
+          `COPY --from=builder /app/${outDir} /usr/share/nginx/html`,
+          "RUN printf 'server {\\n  listen 80;\\n  root /usr/share/nginx/html;\\n  index index.html;\\n  location / {\\n    try_files $uri $uri/ /index.html;\\n  }\\n}\\n' > /etc/nginx/conf.d/default.conf",
+          "EXPOSE 80",
+        ].join("\n"),
+      };
+    }
+
+    if (pkg.scripts?.start) {
+      const port = preferredPort || 3000;
+      return {
+        framework: "Auto-detected (Node.js)",
+        effectiveContainerPort: port,
+        dockerfile: [
+          "FROM node:24-alpine",
+          "WORKDIR /app",
+          "COPY package*.json ./",
+          "RUN npm install --omit=dev",
+          "COPY . .",
+          `ENV PORT=${port}`,
+          `EXPOSE ${port}`,
+          'CMD ["npm", "start"]',
+        ].join("\n"),
+      };
+    }
+  }
+
+  if (fs.existsSync(path.join(buildContext, "index.html"))) {
+    return {
+      framework: "Auto-detected (Static HTML)",
+      effectiveContainerPort: 80,
+      dockerfile: ["FROM nginx:alpine", "COPY . /usr/share/nginx/html", "EXPOSE 80"].join("\n"),
+    };
+  }
+
+  throw new Error(
+    "No Dockerfile found and could not auto-detect framework (expected index.html or package.json with Next.js, Vite, React, or a start script).",
+  );
+}
+
+function probeHttpStatus(hostPort: number, healthPath: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = http.get(
+      {
+        hostname: "127.0.0.1",
+        port: hostPort,
+        path: healthPath,
+        timeout: 3_000,
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode || 0);
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("Health probe timed out"));
+    });
+    req.on("error", reject);
+  });
+}
+
+async function waitForContainerHealth(options: {
+  containerId: string;
+  hostPort: number;
+  healthPath: string;
+  timeoutSeconds: number;
+  log: LogFn;
+}): Promise<void> {
+  const { containerId, hostPort, healthPath, timeoutSeconds, log } = options;
+  const deadline = Date.now() + timeoutSeconds * 1000;
+  let lastReason = "no response yet";
+
+  log(
+    "info",
+    `Health check polling http://127.0.0.1:${hostPort}${healthPath} (timeout ${timeoutSeconds}s)...`,
+  );
+
+  while (Date.now() < deadline) {
+    try {
+      const inspected = await docker.getContainer(containerId).inspect();
+      if (!inspected.State?.Running) {
+        throw new Error(
+          `Container exited prematurely with code ${inspected.State?.ExitCode ?? "unknown"}.`,
+        );
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("exited prematurely")) {
+        throw error;
+      }
+    }
+
+    try {
+      const status = await probeHttpStatus(hostPort, healthPath);
+      if (status >= 200 && status <= 399) {
+        log("success", `Health check passed (HTTP ${status}).`);
+        return;
+      }
+      lastReason = `HTTP ${status}`;
+    } catch (error) {
+      lastReason = errorMessage(error);
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+
+  throw new Error(
+    `Health check failed after ${timeoutSeconds}s on ${healthPath} (${lastReason}).`,
   );
 }
 
@@ -1131,6 +1992,7 @@ async function startProjectContainer(options: {
 
   const envVars = getProjectEnvVars(project.id);
   const envFilePath = await writeProjectRuntimeEnvFile(project.id, envVars);
+  const restartPolicy = project.restartPolicy || "unless-stopped";
 
   const containerId = await runDockerCliCapture([
     "run",
@@ -1138,7 +2000,7 @@ async function startProjectContainer(options: {
     "--name",
     containerName,
     "--restart",
-    "unless-stopped",
+    restartPolicy,
     "--label",
     "devportal.managed=true",
     "--label",
@@ -1313,6 +2175,100 @@ async function runStreamingCommand(
 // Deployment engine
 
 const activeProjects = new Set<number>();
+const deploymentBuildOptions = new Map<number, { noCache: boolean }>();
+
+async function findProjectContainerInfo(
+  projectId: number,
+  preferredContainerId?: string | null,
+): Promise<Docker.ContainerInfo | null> {
+  try {
+    const list = await docker.listContainers({
+      all: true,
+      filters: { label: [`devportal.project=${projectId}`] },
+    });
+    if (list.length === 0) return null;
+    if (preferredContainerId) {
+      const exact = list.find((c) => c.Id === preferredContainerId || c.Id.startsWith(preferredContainerId));
+      if (exact) return exact;
+    }
+    const running = list.find((c) => c.State === "running");
+    return running ?? list.sort((a, b) => b.Created - a.Created)[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchContainerStats(containerId: string): Promise<{
+  cpuPerc: string;
+  memUsage: string;
+  memPerc: string;
+  netIo: string;
+  blockIo: string;
+  pids: string;
+  cpuPercent: number;
+  memPercent: number;
+} | null> {
+  try {
+    const raw = await withTimeout(
+      runDockerCliCapture(["stats", "--no-stream", "--format", "{{json .}}", containerId]),
+      5_000,
+      "Docker stats",
+    );
+    const first = raw.split(/\r?\n/).find((line) => line.trim().startsWith("{"));
+    if (!first) return null;
+    const parsed = JSON.parse(first) as Record<string, string>;
+    const cpuPerc = parsed.CPUPerc || "0.00%";
+    const memPerc = parsed.MemPerc || "0.00%";
+    return {
+      cpuPerc,
+      memUsage: parsed.MemUsage || "0B / 0B",
+      memPerc,
+      netIo: parsed.NetIO || "0B / 0B",
+      blockIo: parsed.BlockIO || "0B / 0B",
+      pids: parsed.PIDs || "0",
+      cpuPercent: Number.parseFloat(cpuPerc) || 0,
+      memPercent: Number.parseFloat(memPerc) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function captureDockerLogs(
+  containerId: string,
+  tail: number,
+  secretValues: string[],
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      "docker",
+      ["logs", "--timestamps", "--tail", String(tail), containerId],
+      { env: dockerCliEnv(), windowsHide: true },
+    );
+    let output = "";
+    let errText = "";
+    const append = (chunk: Buffer | string) => {
+      output += chunk.toString();
+      if (output.length > 1_000_000) {
+        output = output.slice(-1_000_000);
+      }
+    };
+    child.stdout?.on("data", append);
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      const text = chunk.toString();
+      errText += text;
+      append(text);
+    });
+    child.on("error", (error) => reject(error));
+    child.on("close", (code) => {
+      if (code === 0 || output.length > 0) {
+        resolve(redactSecrets(stripAnsi(output), secretValues));
+      } else {
+        reject(new Error(errText.trim() || `docker logs exited with code ${code ?? "unknown"}.`));
+      }
+    });
+  });
+}
 
 function triggerDeployment(
   project: ProjectRecord,
@@ -1321,6 +2277,7 @@ function triggerDeployment(
     commitSha?: string | null;
     commitMessage?: string | null;
     branch?: string;
+    noCache?: boolean;
   } = {},
 ): DeploymentRecord {
   if (isProjectDeploying(project.id)) {
@@ -1360,9 +2317,11 @@ function triggerDeployment(
   );
 
   activeProjects.add(project.id);
+  deploymentBuildOptions.set(deploymentId, { noCache: Boolean(options.noCache) });
   const deployment = getDeployment(deploymentId);
   if (!deployment) {
     activeProjects.delete(project.id);
+    deploymentBuildOptions.delete(deploymentId);
     throw new HttpError(500, "Could not create the deployment record.");
   }
 
@@ -1468,11 +2427,44 @@ async function executeDeployment(deploymentId: number): Promise<void> {
     broadcastDeployment(deploymentId);
     log("success", "Repository cloned.");
 
+    const buildOpts = deploymentBuildOptions.get(deploymentId) ?? { noCache: false };
+    const noCache = buildOpts.noCache || !project.useBuildCache;
+    const buildContext = resolveWithin(workspace, project.rootDir || ".", "Root directory");
+    if (!fs.existsSync(buildContext) || !fs.statSync(buildContext).isDirectory()) {
+      throw new Error(`Root directory "${project.rootDir}" was not found in the repository.`);
+    }
+    const dockerfileFull = resolveWithin(
+      buildContext,
+      project.dockerfilePath || "Dockerfile",
+      "Dockerfile path",
+    );
+    let effectiveContainerPort = project.containerPort;
+    let detectedFramework = "Dockerfile";
+
+    if (!fs.existsSync(dockerfileFull)) {
+      const detected = buildFrameworkDockerfile(buildContext, project.containerPort);
+      detectedFramework = detected.framework;
+      effectiveContainerPort = detected.effectiveContainerPort;
+      await fsp.writeFile(dockerfileFull, `${detected.dockerfile}\n`, "utf8");
+      log("info", `Framework: ${detectedFramework} — generated temporary Dockerfile:`);
+      for (const dfLine of detected.dockerfile.split("\n")) {
+        log("info", `  ${dfLine || " "}`);
+      }
+    } else {
+      log("info", `Using repository Dockerfile (${path.relative(workspace, dockerfileFull).replace(/\\/g, "/")}).`);
+    }
+
+    db.prepare("UPDATE projects SET framework = ?, container_port = ? WHERE id = ?").run(
+      detectedFramework,
+      effectiveContainerPort,
+      project.id,
+    );
+
     log("info", "==> [3/7] Running tests");
     if (project.testCommand?.trim()) {
       log("info", `Test command: ${project.testCommand}`);
       await runStreamingCommand(project.testCommand, [], {
-        cwd: workspace,
+        cwd: buildContext,
         log,
         env: envEntriesToRecord(projectEnvVars),
         shell: true,
@@ -1484,21 +2476,33 @@ async function executeDeployment(deploymentId: number): Promise<void> {
 
     log("info", "==> [4/7] Building Docker image");
     if (projectEnvVars.length > 0) {
-      const buildEnvPath = path.join(workspace, ".env.local");
-      await fsp.writeFile(buildEnvPath, formatDotEnvLocal(projectEnvVars), {
-        encoding: "utf8",
-        mode: 0o600,
-      });
+      const envContent = formatDotEnvLocal(projectEnvVars);
+      const buildEnvPath = path.join(buildContext, ".env.local");
+      await fsp.writeFile(buildEnvPath, envContent, { encoding: "utf8", mode: 0o600 });
       await fsp.chmod(buildEnvPath, 0o600).catch(() => undefined);
+      if (buildContext !== workspace) {
+        const rootEnvPath = path.join(workspace, ".env.local");
+        await fsp.writeFile(rootEnvPath, envContent, { encoding: "utf8", mode: 0o600 });
+        await fsp.chmod(rootEnvPath, 0o600).catch(() => undefined);
+      }
       log(
         "info",
         `Prepared ${projectEnvVars.length} environment variable(s) in .env.local for build.`,
       );
     }
     const image = deployment.image || `${project.imageBase}:v${deploymentId}`;
-    log("info", `docker build -t ${image} .`);
-    await runStreamingCommand("docker", ["build", "-t", image, "."], {
-      cwd: workspace,
+    const buildArgs = [
+      "build",
+      ...(noCache ? ["--no-cache"] : []),
+      "-f",
+      dockerfileFull,
+      "-t",
+      image,
+      ".",
+    ];
+    log("info", `docker build ${noCache ? "--no-cache " : ""}-t ${image} .`);
+    await runStreamingCommand("docker", buildArgs, {
+      cwd: buildContext,
       log,
       env: dockerCliEnv(),
     });
@@ -1523,13 +2527,17 @@ async function executeDeployment(deploymentId: number): Promise<void> {
       log("info", "No Docker Hub image configured — skipping push.");
     }
 
+    const previousDeployment = project.currentDeploymentId
+      ? getDeployment(project.currentDeploymentId)
+      : undefined;
+
     log("info", "==> [6/7] Stopping previous container");
     await stopProjectContainers(project.id, log);
     db.prepare("UPDATE projects SET current_deployment_id = NULL WHERE id = ?").run(project.id);
     log("success", "Previous container stopped (if any).");
 
-    log("info", "==> [7/7] Starting new container");
-    const hostPort = await allocateHostPort();
+    log("info", "==> [7/7] Starting new container & verifying health");
+    const hostPort = await allocateHostPort(project.hostPort);
     let containerId: string;
 
     try {
@@ -1538,10 +2546,72 @@ async function executeDeployment(deploymentId: number): Promise<void> {
         deploymentId,
         image,
         hostPort,
-        containerPort: project.containerPort,
+        containerPort: effectiveContainerPort,
       });
     } finally {
       releaseHostPort(hostPort);
+    }
+
+    try {
+      await waitForContainerHealth({
+        containerId,
+        hostPort,
+        healthPath: project.healthCheckPath || "/",
+        timeoutSeconds: project.healthCheckTimeout || 30,
+        log,
+      });
+    } catch (healthError) {
+      log("error", `Health check failure: ${errorMessage(healthError)}`);
+      try {
+        const lastLogs = await captureDockerLogs(containerId, 30, secretValues);
+        if (lastLogs.trim()) {
+          log("error", "--- Last 30 container log lines ---");
+          for (const l of lastLogs.split(/\r?\n/).slice(-30)) {
+            if (l.trim()) log("stderr", l);
+          }
+        }
+      } catch {
+        // Ignore log capture errors if container is already gone.
+      }
+
+      await stopProjectContainers(project.id, log);
+
+      if (
+        previousDeployment &&
+        previousDeployment.status === "success" &&
+        previousDeployment.image
+      ) {
+        try {
+          await docker.getImage(previousDeployment.image).inspect();
+          const rollbackPort = await allocateHostPort(project.hostPort);
+          try {
+            const restoredId = await startProjectContainer({
+              project,
+              deploymentId: previousDeployment.id,
+              image: previousDeployment.image,
+              hostPort: rollbackPort,
+              containerPort: project.containerPort,
+            });
+            db.prepare(
+              "UPDATE deployments SET container_id = ?, host_port = ? WHERE id = ?",
+            ).run(restoredId, rollbackPort, previousDeployment.id);
+            db.prepare("UPDATE projects SET current_deployment_id = ? WHERE id = ?").run(
+              previousDeployment.id,
+              project.id,
+            );
+            log(
+              "warning",
+              `Auto-rollback complete: restored previous deployment #${previousDeployment.id} on port ${rollbackPort}.`,
+            );
+          } finally {
+            releaseHostPort(rollbackPort);
+          }
+        } catch (rollbackError) {
+          log("error", `Auto-rollback failed: ${errorMessage(rollbackError)}`);
+        }
+      }
+
+      throw healthError;
     }
 
     const finishedAt = nowIso();
@@ -1557,7 +2627,7 @@ async function executeDeployment(deploymentId: number): Promise<void> {
 
     log(
       "success",
-      `Deployment successful. Container is live on host port ${hostPort} (container port ${project.containerPort}).`,
+      `Deployment successful. Container is live on host port ${hostPort} (container port ${effectiveContainerPort}).`,
     );
 
     createNotification(
@@ -1566,15 +2636,29 @@ async function executeDeployment(deploymentId: number): Promise<void> {
       `${project.name} deployed (deployment #${deploymentId}) on port ${hostPort}.`,
       deploymentId,
     );
+    const completedDep = getDeployment(deploymentId);
+    const durationSec = completedDep?.startedAt
+      ? `${Math.max(1, Math.round((Date.parse(finishedAt) - Date.parse(completedDep.startedAt)) / 1000))}s`
+      : undefined;
+    dispatchNotificationWebhooks("success", project.id, {
+      projectName: project.name,
+      branch: deployment.branch,
+      commitSha,
+      commitMessage,
+      status: "Success",
+      duration: durationSec,
+      liveUrl: `http://${os.hostname()}:${hostPort}`,
+    });
     io.emit("containers:changed");
     broadcastDeployment(deploymentId);
   } catch (error) {
     const message = redactSecrets(errorMessage(error), secretValues);
     log("error", `Pipeline failed: ${message}`);
 
+    const failedAt = nowIso();
     db.prepare(
       "UPDATE deployments SET status = 'failed', error = ?, finished_at = ? WHERE id = ?",
-    ).run(message, nowIso(), deploymentId);
+    ).run(message, failedAt, deploymentId);
 
     createNotification(
       "error",
@@ -1582,11 +2666,25 @@ async function executeDeployment(deploymentId: number): Promise<void> {
       `${project.name} deployment #${deploymentId} failed: ${truncate(message, 200)}`,
       deploymentId,
     );
+    const failedDep = getDeployment(deploymentId);
+    const durationSec = failedDep?.startedAt
+      ? `${Math.max(1, Math.round((Date.parse(failedAt) - Date.parse(failedDep.startedAt)) / 1000))}s`
+      : undefined;
+    dispatchNotificationWebhooks("failure", project.id, {
+      projectName: project.name,
+      branch: deployment.branch,
+      commitSha: failedDep?.commitSha,
+      commitMessage: failedDep?.commitMessage,
+      status: "Failed",
+      duration: durationSec,
+      details: truncate(message, 200),
+    });
     io.emit("containers:changed");
     broadcastDeployment(deploymentId);
     console.error(`[deploy:${deploymentId}] ${message}`);
   } finally {
     activeProjects.delete(project.id);
+    deploymentBuildOptions.delete(deploymentId);
     await logger.close();
 
     if (workspace && !KEEP_WORKSPACES) {
@@ -1608,6 +2706,96 @@ app.get("/", (_req, res) => {
 
 app.get("/api/health", (_req, res) => {
   res.json({ ok: true, time: nowIso() });
+});
+
+// Routes: authentication
+
+app.get("/api/auth/status", (req, res) => {
+  const initialized = userCount() > 0;
+  const user = getAuthenticatedUserFromHeaders(req.headers.cookie, req.get("authorization"));
+  res.json({ initialized, user });
+});
+
+app.post(
+  "/api/auth/setup",
+  asyncHandler(async (req, res) => {
+    if (userCount() > 0) {
+      throw new HttpError(409, "Initial admin account has already been created.");
+    }
+    const body = req.body as Record<string, unknown>;
+    const username = String(body.username ?? "").trim();
+    const password = String(body.password ?? "");
+
+    if (username.length < 2 || username.length > 40 || !isValidHostnameChar(username)) {
+      throw new HttpError(
+        400,
+        "Username must be 2–40 characters using letters, numbers, dots, underscores, or hyphens.",
+      );
+    }
+    if (password.length < 6) {
+      throw new HttpError(400, "Password must be at least 6 characters.");
+    }
+
+    const passwordHash = hashPassword(password);
+    const createdAt = nowIso();
+    const result = db
+      .prepare("INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, 'admin', ?)")
+      .run(username, passwordHash, createdAt);
+
+    const user = db
+      .prepare("SELECT id, username, role, created_at AS createdAt FROM users WHERE id = ?")
+      .get(Number(result.lastInsertRowid)) as AuthUser;
+
+    const token = signJwt({ sub: user.id, username: user.username, role: user.role });
+    setSessionCookie(res, token);
+    res.status(201).json({ user });
+  }),
+);
+
+app.post(
+  "/api/auth/login",
+  asyncHandler(async (req, res) => {
+    if (userCount() === 0) {
+      throw new HttpError(400, "No admin account exists yet. Complete initial setup first.");
+    }
+    const body = req.body as Record<string, unknown>;
+    const username = String(body.username ?? "").trim();
+    const password = String(body.password ?? "");
+
+    const row = db
+      .prepare(
+        "SELECT id, username, password_hash AS passwordHash, role, created_at AS createdAt FROM users WHERE username = ? COLLATE NOCASE",
+      )
+      .get(username) as (AuthUser & { passwordHash: string }) | undefined;
+
+    if (!row || !verifyPassword(password, row.passwordHash)) {
+      throw new HttpError(401, "Invalid username or password.");
+    }
+
+    const user: AuthUser = {
+      id: row.id,
+      username: row.username,
+      role: row.role,
+      createdAt: row.createdAt,
+    };
+    const token = signJwt({ sub: user.id, username: user.username, role: user.role });
+    setSessionCookie(res, token);
+    res.json({ user });
+  }),
+);
+
+app.post("/api/auth/logout", (_req, res) => {
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
+app.get("/api/auth/me", (req, res) => {
+  const user = getAuthenticatedUserFromHeaders(req.headers.cookie, req.get("authorization"));
+  if (!user) {
+    res.status(401).json({ error: "Not authenticated." });
+    return;
+  }
+  res.json({ user });
 });
 
 app.get(
@@ -1655,6 +2843,19 @@ app.post(
       throw new HttpError(400, "Container port must be an integer between 1 and 65535.");
     }
 
+    const hostPort = normalizeHostPort(body.hostPort);
+    const rootDir = normalizeRelativeSubpath(body.rootDir, ".", "Root directory");
+    const dockerfilePath = normalizeRelativeSubpath(
+      body.dockerfilePath,
+      "Dockerfile",
+      "Dockerfile path",
+    );
+    const restartPolicy = normalizeRestartPolicy(body.restartPolicy);
+    const useBuildCache = body.useBuildCache === undefined ? true : Boolean(body.useBuildCache);
+    const healthCheckPath = normalizeHealthCheckPath(body.healthCheckPath);
+    const healthCheckTimeout = normalizeHealthCheckTimeout(body.healthCheckTimeout);
+    const webhookSecret = crypto.randomBytes(24).toString("hex");
+
     const envVars =
       body.envVars !== undefined ? validateAndNormalizeEnvVars(body.envVars) : [];
 
@@ -1672,14 +2873,22 @@ app.post(
       testCommand: testCommandRaw || null,
       dockerImage,
       containerPort: containerPortRaw,
+      hostPort,
+      rootDir,
+      dockerfilePath,
+      restartPolicy,
+      useBuildCache,
+      webhookSecret,
+      healthCheckPath,
+      healthCheckTimeout,
       imageBase: uniqueImageBase(name),
     };
 
     const result = db
       .prepare(
         `INSERT INTO projects
-          (name, repo_url, branch, test_command, docker_image, container_port, image_base, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          (name, repo_url, branch, test_command, docker_image, container_port, host_port, root_dir, dockerfile_path, restart_policy, use_build_cache, webhook_secret, health_check_path, health_check_timeout, image_base, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
@@ -1688,6 +2897,14 @@ app.post(
         input.testCommand,
         input.dockerImage,
         input.containerPort,
+        input.hostPort,
+        input.rootDir,
+        input.dockerfilePath,
+        input.restartPolicy,
+        input.useBuildCache ? 1 : 0,
+        input.webhookSecret,
+        input.healthCheckPath,
+        input.healthCheckTimeout,
         input.imageBase,
         nowIso(),
       );
@@ -1700,6 +2917,221 @@ app.post(
     }
 
     res.status(201).json(project);
+  }),
+);
+
+app.patch(
+  "/api/projects/:id",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    const current = getProjectOrThrow(id);
+    const body = req.body as Record<string, unknown>;
+
+    const name =
+      body.name !== undefined ? String(body.name ?? "").trim() : current.name;
+    if (name.length < 2 || name.length > 60) {
+      throw new HttpError(400, "Project name must be between 2 and 60 characters.");
+    }
+
+    const duplicate = db
+      .prepare("SELECT id FROM projects WHERE name = ? COLLATE NOCASE AND id != ?")
+      .get(name, id);
+    if (duplicate) {
+      throw new HttpError(409, "Another project with that name already exists.");
+    }
+
+    const branch = body.branch !== undefined ? normalizeBranch(body.branch) : current.branch;
+    const rootDir =
+      body.rootDir !== undefined
+        ? normalizeRelativeSubpath(body.rootDir, ".", "Root directory")
+        : current.rootDir;
+    const dockerfilePath =
+      body.dockerfilePath !== undefined
+        ? normalizeRelativeSubpath(body.dockerfilePath, "Dockerfile", "Dockerfile path")
+        : current.dockerfilePath;
+
+    const containerPort =
+      body.containerPort !== undefined ? Number(body.containerPort) : current.containerPort;
+    if (!Number.isInteger(containerPort) || containerPort < 1 || containerPort > 65535) {
+      throw new HttpError(400, "Container port must be an integer between 1 and 65535.");
+    }
+
+    const hostPort =
+      body.hostPort !== undefined ? normalizeHostPort(body.hostPort) : current.hostPort;
+    const testCommand =
+      body.testCommand !== undefined
+        ? String(body.testCommand ?? "").trim() || null
+        : current.testCommand;
+    if (testCommand && testCommand.length > 500) {
+      throw new HttpError(400, "Test command must be 500 characters or fewer.");
+    }
+
+    const dockerImage =
+      body.dockerImage !== undefined
+        ? normalizeDockerImage(body.dockerImage)
+        : current.dockerImage;
+    const restartPolicy =
+      body.restartPolicy !== undefined
+        ? normalizeRestartPolicy(body.restartPolicy)
+        : current.restartPolicy;
+    const useBuildCache =
+      body.useBuildCache !== undefined
+        ? Boolean(body.useBuildCache)
+        : current.useBuildCache;
+    const healthCheckPath =
+      body.healthCheckPath !== undefined
+        ? normalizeHealthCheckPath(body.healthCheckPath)
+        : current.healthCheckPath;
+    const healthCheckTimeout =
+      body.healthCheckTimeout !== undefined
+        ? normalizeHealthCheckTimeout(body.healthCheckTimeout)
+        : current.healthCheckTimeout;
+
+    db.prepare(
+      `UPDATE projects
+       SET name = ?, branch = ?, root_dir = ?, dockerfile_path = ?,
+           container_port = ?, host_port = ?, test_command = ?, docker_image = ?,
+           restart_policy = ?, use_build_cache = ?, health_check_path = ?, health_check_timeout = ?
+       WHERE id = ?`,
+    ).run(
+      name,
+      branch,
+      rootDir,
+      dockerfilePath,
+      containerPort,
+      hostPort,
+      testCommand,
+      dockerImage,
+      restartPolicy,
+      useBuildCache ? 1 : 0,
+      healthCheckPath,
+      healthCheckTimeout,
+      id,
+    );
+
+    const updated = getProject(id);
+    if (!updated) throw new HttpError(500, "Project updated but could not be reloaded.");
+    res.json(updated);
+  }),
+);
+
+app.post(
+  "/api/projects/:id/webhook-secret/rotate",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    getProjectOrThrow(id);
+    const nextSecret = crypto.randomBytes(24).toString("hex");
+    db.prepare("UPDATE projects SET webhook_secret = ? WHERE id = ?").run(nextSecret, id);
+    const updated = getProject(id);
+    res.json({ project: updated, webhookSecret: nextSecret });
+  }),
+);
+
+app.get(
+  "/api/projects/:id/domains",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    getProjectOrThrow(id);
+    const rows = db
+      .prepare(
+        `SELECT id, project_id AS projectId, domain, ssl_enabled AS sslEnabledRaw, created_at AS createdAt
+         FROM project_domains WHERE project_id = ? ORDER BY id DESC`,
+      )
+      .all(id) as Array<{
+      id: number;
+      projectId: number;
+      domain: string;
+      sslEnabledRaw: number;
+      createdAt: string;
+    }>;
+    res.json(
+      rows.map((r) => ({
+        id: r.id,
+        projectId: r.projectId,
+        domain: r.domain,
+        sslEnabled: Boolean(r.sslEnabledRaw),
+        createdAt: r.createdAt,
+      })),
+    );
+  }),
+);
+
+app.post(
+  "/api/projects/:id/domains",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    getProjectOrThrow(id);
+    const body = req.body as Record<string, unknown>;
+    const domain = normalizeDomainName(body.domain);
+    const sslEnabled = body.sslEnabled === undefined ? true : Boolean(body.sslEnabled);
+
+    const existing = db
+      .prepare("SELECT id FROM project_domains WHERE domain = ? COLLATE NOCASE")
+      .get(domain);
+    if (existing) {
+      throw new HttpError(409, `Domain ${domain} is already assigned to a project.`);
+    }
+
+    const createdAt = nowIso();
+    const result = db
+      .prepare(
+        "INSERT INTO project_domains (project_id, domain, ssl_enabled, created_at) VALUES (?, ?, ?, ?)",
+      )
+      .run(id, domain, sslEnabled ? 1 : 0, createdAt);
+
+    res.status(201).json({
+      id: Number(result.lastInsertRowid),
+      projectId: id,
+      domain,
+      sslEnabled,
+      createdAt,
+    });
+  }),
+);
+
+app.delete(
+  "/api/projects/:id/domains/:domainId",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    const domainId = parseId(req.params.domainId, "domain id");
+    getProjectOrThrow(id);
+    const resDel = db
+      .prepare("DELETE FROM project_domains WHERE id = ? AND project_id = ?")
+      .run(domainId, id);
+    if (resDel.changes === 0) throw new HttpError(404, "Domain not found.");
+    res.json({ ok: true });
+  }),
+);
+
+app.get(
+  "/api/projects/:id/domains/:domainId/verify",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    const domainId = parseId(req.params.domainId, "domain id");
+    getProjectOrThrow(id);
+    const row = db
+      .prepare("SELECT id, domain FROM project_domains WHERE id = ? AND project_id = ?")
+      .get(domainId, id) as { id: number; domain: string } | undefined;
+    if (!row) throw new HttpError(404, "Domain not found.");
+
+    const serverPublicIp = await getServerPublicIp();
+    let resolvedIps: string[] = [];
+    let lookupError: string | null = null;
+    try {
+      const records = await dns.promises.lookup(row.domain, { all: true });
+      resolvedIps = Array.from(new Set(records.map((r) => r.address)));
+    } catch (error) {
+      lookupError = errorMessage(error);
+    }
+
+    const matchesServer = Boolean(serverPublicIp && resolvedIps.includes(serverPublicIp));
+    res.json({
+      domain: row.domain,
+      resolvedIps,
+      serverPublicIp,
+      matchesServer,
+      error: lookupError,
+    });
   }),
 );
 
@@ -1720,8 +3152,8 @@ app.delete(
     }
 
     const artifacts = db
-      .prepare("SELECT id, log_file FROM deployments WHERE project_id = ?")
-      .all(id) as Array<{ id: number; log_file: string }>;
+      .prepare("SELECT id, log_file, image FROM deployments WHERE project_id = ?")
+      .all(id) as Array<{ id: number; log_file: string; image: string | null }>;
 
     db.prepare("DELETE FROM projects WHERE id = ?").run(id);
 
@@ -1730,6 +3162,16 @@ app.delete(
       .catch((error: unknown) =>
         console.warn(`[project:${id}] env file cleanup failed:`, errorMessage(error)),
       );
+
+    const uniqueImages = Array.from(
+      new Set(artifacts.map((a) => a.image).filter((img): img is string => Boolean(img))),
+    );
+    for (const imageRef of uniqueImages) {
+      await docker
+        .getImage(imageRef)
+        .remove({ force: true })
+        .catch(() => undefined);
+    }
 
     // Deployment rows cascade; clean the matching log files and workspaces too.
     for (const artifact of artifacts) {
@@ -1774,6 +3216,251 @@ app.put(
 );
 
 app.get(
+  "/api/projects/:id/overview",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    const project = getProjectOrThrow(id);
+
+    const projectDeployments = db
+      .prepare(`${DEPLOYMENT_SELECT} WHERE d.project_id = ? ORDER BY d.id DESC LIMIT 20`)
+      .all(id) as DeploymentRecord[];
+
+    const activeDeployment =
+      projectDeployments.find((d) => d.status === "running" || d.status === "queued") ?? null;
+    const latestDeployment = projectDeployments[0] ?? null;
+
+    const currentDep = project.currentDeploymentId
+      ? projectDeployments.find((d) => d.id === project.currentDeploymentId) ??
+        getDeployment(project.currentDeploymentId) ??
+        null
+      : null;
+
+    const dockerStatus = await getDockerStatus();
+    let containerInfo: SerializedContainer | null = null;
+    let containerStartedAt: string | null = null;
+    let containerStats: Awaited<ReturnType<typeof fetchContainerStats>> = null;
+
+    if (dockerStatus.available) {
+      const found = await findProjectContainerInfo(id, currentDep?.containerId);
+      if (found) {
+        containerInfo = serializeContainer(found);
+        try {
+          const inspected = await docker.getContainer(found.Id).inspect();
+          containerStartedAt = inspected.State?.StartedAt || null;
+        } catch {
+          containerStartedAt = null;
+        }
+        if (found.State === "running") {
+          containerStats = await fetchContainerStats(found.Id);
+        }
+      }
+    }
+
+    res.json({
+      project,
+      activeDeployment,
+      latestDeployment,
+      currentDeployment: currentDep,
+      dockerAvailable: dockerStatus.available,
+      container: containerInfo
+        ? { ...containerInfo, startedAt: containerStartedAt }
+        : null,
+      containerStats,
+    });
+  }),
+);
+
+app.post(
+  "/api/projects/:id/container/:action",
+  asyncHandler(async (req, res) => {
+    await requireDocker();
+    const id = parseId(req.params.id, "project id");
+    const project = getProjectOrThrow(id);
+    const action = String(req.params.action || "").toLowerCase();
+    if (action !== "start" && action !== "stop" && action !== "restart") {
+      throw new HttpError(400, "Action must be start, stop, or restart.");
+    }
+
+    const currentDep = project.currentDeploymentId
+      ? getDeployment(project.currentDeploymentId)
+      : undefined;
+    const found = await findProjectContainerInfo(id, currentDep?.containerId);
+    if (!found) {
+      throw new HttpError(404, "No container exists yet for this project. Deploy first.");
+    }
+
+    const container = docker.getContainer(found.Id);
+    try {
+      if (action === "start") await container.start();
+      if (action === "stop") await container.stop({ t: 10 });
+      if (action === "restart") await container.restart({ t: 10 });
+    } catch (error) {
+      const statusCode = (error as { statusCode?: number }).statusCode;
+      if (statusCode === 304) {
+        res.json({
+          ok: true,
+          message: `Container is already ${action === "start" ? "running" : "stopped"}.`,
+        });
+        return;
+      }
+      throw new HttpError(502, `Could not ${action} container: ${dockerErrorMessage(error)}`);
+    }
+
+    io.emit("containers:changed");
+    if (action === "stop") {
+      dispatchNotificationWebhooks("container_stop", project.id, {
+        projectName: project.name,
+        branch: project.branch,
+        status: "Stopped",
+        details: "Container stopped from Project Overview.",
+      });
+    }
+    res.json({
+      ok: true,
+      message: `${project.name} container ${action === "stop" ? "stopped" : `${action}ed`}.`,
+    });
+  }),
+);
+
+app.get(
+  "/api/projects/:id/runtime-logs",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    const project = getProjectOrThrow(id);
+    const tailRaw = Number(req.query.tail ?? 200);
+    const tail = Number.isFinite(tailRaw) ? Math.max(10, Math.min(2000, Math.floor(tailRaw))) : 200;
+
+    const dockerStatus = await getDockerStatus();
+    if (!dockerStatus.available) {
+      res.json({
+        logs: "",
+        containerId: null,
+        containerState: null,
+        exists: false,
+        dockerAvailable: false,
+        error: dockerStatus.error || "Docker daemon unavailable.",
+      });
+      return;
+    }
+
+    const currentDep = project.currentDeploymentId
+      ? getDeployment(project.currentDeploymentId)
+      : undefined;
+    const found = await findProjectContainerInfo(id, currentDep?.containerId);
+    if (!found) {
+      res.json({
+        logs: "",
+        containerId: null,
+        containerState: null,
+        exists: false,
+        dockerAvailable: true,
+        error: null,
+      });
+      return;
+    }
+
+    const secrets = buildRedactionList(getProjectEnvVars(id).map((entry) => entry.value));
+    const logs = await captureDockerLogs(found.Id, tail, secrets);
+
+    res.json({
+      logs,
+      containerId: found.Id,
+      containerState: found.State,
+      exists: true,
+      dockerAvailable: true,
+      error: null,
+    });
+  }),
+);
+
+app.get(
+  "/api/projects/:id/runtime-logs/stream",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    const project = getProjectOrThrow(id);
+    const tailRaw = Number(req.query.tail ?? 100);
+    const tail = Number.isFinite(tailRaw) ? Math.max(10, Math.min(1000, Math.floor(tailRaw))) : 100;
+
+    await requireDocker();
+    const currentDep = project.currentDeploymentId
+      ? getDeployment(project.currentDeploymentId)
+      : undefined;
+    const found = await findProjectContainerInfo(id, currentDep?.containerId);
+    if (!found) {
+      throw new HttpError(404, "No container exists yet for this project.");
+    }
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    const secrets = buildRedactionList(getProjectEnvVars(id).map((entry) => entry.value));
+    const child = spawn(
+      "docker",
+      ["logs", "-f", "--timestamps", "--tail", String(tail), found.Id],
+      { env: dockerCliEnv(), windowsHide: true },
+    );
+
+    const sendLine = (stream: "stdout" | "stderr", raw: string) => {
+      const line = redactSecrets(stripAnsi(raw).trimEnd(), secrets);
+      if (!line.trim()) return;
+      res.write(`data: ${JSON.stringify({ line, stream })}\n\n`);
+    };
+
+    const attach = (readable: NodeJS.ReadableStream | null, stream: "stdout" | "stderr") => {
+      if (!readable) return;
+      let buf = "";
+      readable.on("data", (chunk: Buffer | string) => {
+        buf += chunk.toString();
+        const parts = buf.split(/\r?\n/);
+        buf = parts.pop() || "";
+        for (const part of parts) sendLine(stream, part);
+      });
+      readable.on("end", () => {
+        if (buf.trim()) sendLine(stream, buf);
+      });
+    };
+
+    attach(child.stdout, "stdout");
+    attach(child.stderr, "stderr");
+
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) res.write(": keepalive\n\n");
+    }, 15_000);
+
+    child.on("close", () => {
+      clearInterval(heartbeat);
+      if (!res.writableEnded) {
+        res.write(`event: done\ndata: {}\n\n`);
+        res.end();
+      }
+    });
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      child.kill("SIGTERM");
+    });
+  }),
+);
+
+app.get(
+  "/api/projects/:id/deployments",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    getProjectOrThrow(id);
+    const requestedLimit = Number(req.query.limit ?? 100);
+    const limit = Number.isFinite(requestedLimit)
+      ? Math.max(1, Math.min(500, Math.floor(requestedLimit)))
+      : 100;
+    const rows = db
+      .prepare(`${DEPLOYMENT_SELECT} WHERE d.project_id = ? ORDER BY d.id DESC LIMIT ?`)
+      .all(id, limit) as DeploymentRecord[];
+    res.json(rows);
+  }),
+);
+
+app.get(
   "/api/projects/:id/commits",
   asyncHandler(async (req, res) => {
     const id = parseId(req.params.id, "project id");
@@ -1798,12 +3485,14 @@ app.post(
     const rawSha = String(body.commitSha ?? "").trim();
     const commitSha = /^[a-f0-9]{7,40}$/i.test(rawSha) ? rawSha : null;
     const commitMessage = firstLine(String(body.commitMessage ?? "").trim() || null);
+    const noCache = Boolean(body.noCache);
 
     const deployment = triggerDeployment(project, {
       trigger: "manual",
       commitSha,
       commitMessage,
       branch: project.branch,
+      noCache,
     });
 
     res.status(202).json({ deployment });
@@ -1851,6 +3540,79 @@ app.get(
   }),
 );
 
+app.delete(
+  "/api/deployments/:id",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "deployment id");
+    const deployment = getDeploymentOrThrow(id);
+
+    if (deployment.status === "running" || deployment.status === "queued") {
+      throw new HttpError(409, "Wait for this deployment to finish before deleting it.");
+    }
+
+    const project = getProject(deployment.projectId);
+    const isActive = project?.currentDeploymentId === deployment.id;
+
+    // Stop and remove any container belonging to this deployment.
+    const dockerStatus = await getDockerStatus();
+    if (dockerStatus.available) {
+      const toRemove = new Set<string>();
+      if (deployment.containerId) toRemove.add(deployment.containerId);
+
+      try {
+        const labeled = await docker.listContainers({
+          all: true,
+          filters: { label: [`devportal.deployment=${deployment.id}`] },
+        });
+        for (const c of labeled) toRemove.add(c.Id);
+      } catch {
+        // Ignore listing error and continue best-effort cleanup.
+      }
+
+      for (const cid of toRemove) {
+        const container = docker.getContainer(cid);
+        await container.stop({ t: 5 }).catch(() => undefined);
+        await container.remove({ force: true }).catch(() => undefined);
+      }
+    }
+
+    if (isActive && project) {
+      db.prepare("UPDATE projects SET current_deployment_id = NULL WHERE id = ?").run(project.id);
+    }
+
+    const otherImageUses = deployment.image
+      ? (db
+          .prepare("SELECT COUNT(*) AS count FROM deployments WHERE image = ? AND id != ?")
+          .get(deployment.image, deployment.id) as { count: number }).count
+      : 0;
+
+    db.prepare("DELETE FROM deployments WHERE id = ?").run(deployment.id);
+
+    if (deployment.logFile) {
+      await fsp.rm(path.resolve(DATA_DIR, deployment.logFile), { force: true }).catch(() => undefined);
+    }
+    await fsp
+      .rm(path.join(WORKSPACES_DIR, `deploy-${deployment.id}`), { recursive: true, force: true })
+      .catch(() => undefined);
+
+    if (deployment.image && otherImageUses === 0 && dockerStatus.available) {
+      await docker
+        .getImage(deployment.image)
+        .remove({ force: true })
+        .catch(() => undefined);
+    }
+
+    io.emit("containers:changed");
+    io.emit("deployment:deleted", { id: deployment.id, projectId: deployment.projectId });
+    res.json({
+      ok: true,
+      message: isActive
+        ? `Deployment #${deployment.id} deleted and its active container was removed.`
+        : `Deployment #${deployment.id} deleted.`,
+    });
+  }),
+);
+
 app.post(
   "/api/deployments/:id/rollback",
   asyncHandler(async (req, res) => {
@@ -1887,7 +3649,7 @@ app.post(
       await stopProjectContainers(project.id);
       db.prepare("UPDATE projects SET current_deployment_id = NULL WHERE id = ?").run(project.id);
 
-      const hostPort = await allocateHostPort();
+      const hostPort = await allocateHostPort(project.hostPort);
       let containerId: string;
 
       try {
@@ -2027,6 +3789,25 @@ function handleContainerAction(
     }
 
     io.emit("containers:changed");
+    if (action === "stop") {
+      try {
+        const info = await container.inspect();
+        const projectIdLabel = Number(info.Config?.Labels?.["devportal.project"]);
+        if (Number.isInteger(projectIdLabel) && projectIdLabel > 0) {
+          const proj = getProject(projectIdLabel);
+          if (proj) {
+            dispatchNotificationWebhooks("container_stop", proj.id, {
+              projectName: proj.name,
+              branch: proj.branch,
+              status: "Stopped",
+              details: `Container ${id.slice(0, 12)} stopped.`,
+            });
+          }
+        }
+      } catch {
+        // Ignore label inspection errors after stop.
+      }
+    }
     res.json({ ok: true, message: `Container ${id.slice(0, 12)} ${action === "stop" ? "stopped" : `${action}ed`}.` });
   };
 }
@@ -2133,30 +3914,548 @@ app.get(
   }),
 );
 
+app.post(
+  "/api/docker/prune",
+  asyncHandler(async (_req, res) => {
+    await requireDocker();
+    const output = await runDockerCliCapture(["image", "prune", "-f"]);
+    const match = output.match(/Total reclaimed space:\s*([^\r\n]+)/i);
+    const reclaimedSpace = match?.[1]?.trim() || "0B";
+    res.json({
+      ok: true,
+      reclaimedSpace,
+      output,
+      message: `Docker image prune complete. Reclaimed ${reclaimedSpace}.`,
+    });
+  }),
+);
+
+// Routes: notification webhooks (Discord / Slack / Custom)
+
+app.get("/api/notification-webhooks", (req, res) => {
+  const scope = String(req.query.projectId ?? "").trim();
+  const baseSelect = `
+    SELECT id, project_id AS projectId, name, provider, url,
+           on_success AS onSuccess, on_failure AS onFailure,
+           on_container_stop AS onContainerStop, enabled,
+           created_at AS createdAt, updated_at AS updatedAt
+    FROM notification_webhooks
+  `;
+  let rows: NotificationWebhookRow[];
+  if (scope === "global") {
+    rows = db.prepare(`${baseSelect} WHERE project_id IS NULL ORDER BY id DESC`).all() as NotificationWebhookRow[];
+  } else if (scope) {
+    const projectId = parseId(scope, "project id");
+    rows = db.prepare(`${baseSelect} WHERE project_id = ? ORDER BY id DESC`).all(projectId) as NotificationWebhookRow[];
+  } else {
+    rows = db.prepare(`${baseSelect} ORDER BY id DESC`).all() as NotificationWebhookRow[];
+  }
+  res.json(rows.map(serializeNotificationWebhook));
+});
+
+app.post(
+  "/api/notification-webhooks",
+  asyncHandler(async (req, res) => {
+    const body = req.body as Record<string, unknown>;
+    const projectId =
+      body.projectId !== undefined && body.projectId !== null && String(body.projectId).trim() !== ""
+        ? parseId(String(body.projectId), "project id")
+        : null;
+    if (projectId !== null) getProjectOrThrow(projectId);
+
+    const url = validateWebhookUrl(body.url);
+    const provider = normalizeWebhookProvider(body.provider, url);
+    const name = String(body.name ?? "").trim() || `${provider.toUpperCase()} Webhook`;
+    const onSuccess = body.onSuccess === undefined ? true : Boolean(body.onSuccess);
+    const onFailure = body.onFailure === undefined ? true : Boolean(body.onFailure);
+    const onContainerStop = body.onContainerStop === undefined ? true : Boolean(body.onContainerStop);
+    const enabled = body.enabled === undefined ? true : Boolean(body.enabled);
+    const stamp = nowIso();
+
+    const result = db
+      .prepare(
+        `INSERT INTO notification_webhooks
+          (project_id, name, provider, url, on_success, on_failure, on_container_stop, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        projectId,
+        name.slice(0, 80),
+        provider,
+        url,
+        onSuccess ? 1 : 0,
+        onFailure ? 1 : 0,
+        onContainerStop ? 1 : 0,
+        enabled ? 1 : 0,
+        stamp,
+        stamp,
+      );
+
+    const row = db
+      .prepare(
+        `SELECT id, project_id AS projectId, name, provider, url,
+                on_success AS onSuccess, on_failure AS onFailure,
+                on_container_stop AS onContainerStop, enabled,
+                created_at AS createdAt, updated_at AS updatedAt
+         FROM notification_webhooks WHERE id = ?`,
+      )
+      .get(Number(result.lastInsertRowid)) as NotificationWebhookRow;
+
+    res.status(201).json(serializeNotificationWebhook(row));
+  }),
+);
+
+app.patch(
+  "/api/notification-webhooks/:id",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "webhook id");
+    const current = db
+      .prepare(
+        `SELECT id, project_id AS projectId, name, provider, url,
+                on_success AS onSuccess, on_failure AS onFailure,
+                on_container_stop AS onContainerStop, enabled,
+                created_at AS createdAt, updated_at AS updatedAt
+         FROM notification_webhooks WHERE id = ?`,
+      )
+      .get(id) as NotificationWebhookRow | undefined;
+    if (!current) throw new HttpError(404, "Notification webhook not found.");
+
+    const body = req.body as Record<string, unknown>;
+    const url = body.url !== undefined ? validateWebhookUrl(body.url) : current.url;
+    const provider =
+      body.provider !== undefined
+        ? normalizeWebhookProvider(body.provider, url)
+        : normalizeWebhookProvider(current.provider, url);
+    const name = body.name !== undefined ? String(body.name ?? "").trim() || current.name : current.name;
+    const onSuccess = body.onSuccess !== undefined ? Boolean(body.onSuccess) : Boolean(current.onSuccess);
+    const onFailure = body.onFailure !== undefined ? Boolean(body.onFailure) : Boolean(current.onFailure);
+    const onContainerStop =
+      body.onContainerStop !== undefined ? Boolean(body.onContainerStop) : Boolean(current.onContainerStop);
+    const enabled = body.enabled !== undefined ? Boolean(body.enabled) : Boolean(current.enabled);
+
+    db.prepare(
+      `UPDATE notification_webhooks
+       SET name = ?, provider = ?, url = ?, on_success = ?, on_failure = ?, on_container_stop = ?, enabled = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      name.slice(0, 80),
+      provider,
+      url,
+      onSuccess ? 1 : 0,
+      onFailure ? 1 : 0,
+      onContainerStop ? 1 : 0,
+      enabled ? 1 : 0,
+      nowIso(),
+      id,
+    );
+
+    const updated = db
+      .prepare(
+        `SELECT id, project_id AS projectId, name, provider, url,
+                on_success AS onSuccess, on_failure AS onFailure,
+                on_container_stop AS onContainerStop, enabled,
+                created_at AS createdAt, updated_at AS updatedAt
+         FROM notification_webhooks WHERE id = ?`,
+      )
+      .get(id) as NotificationWebhookRow;
+
+    res.json(serializeNotificationWebhook(updated));
+  }),
+);
+
+app.delete("/api/notification-webhooks/:id", (req, res) => {
+  const id = parseId(req.params.id, "webhook id");
+  const result = db.prepare("DELETE FROM notification_webhooks WHERE id = ?").run(id);
+  if (result.changes === 0) throw new HttpError(404, "Notification webhook not found.");
+  res.json({ ok: true });
+});
+
+app.post(
+  "/api/notification-webhooks/:id/test",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "webhook id");
+    const row = db
+      .prepare(
+        `SELECT id, project_id AS projectId, name, provider, url,
+                on_success AS onSuccess, on_failure AS onFailure,
+                on_container_stop AS onContainerStop, enabled,
+                created_at AS createdAt, updated_at AS updatedAt
+         FROM notification_webhooks WHERE id = ?`,
+      )
+      .get(id) as NotificationWebhookRow | undefined;
+    if (!row) throw new HttpError(404, "Notification webhook not found.");
+
+    const webhook = serializeNotificationWebhook(row);
+    const project = webhook.projectId ? getProject(webhook.projectId) : undefined;
+    const outcome = await sendWebhookToTarget(webhook, "test", {
+      projectName: project?.name || "DeployDeck Portal",
+      branch: project?.branch || "main",
+      commitMessage: "Test notification from DeployDeck",
+      status: "Test OK",
+      duration: "1s",
+      liveUrl: `http://${os.hostname()}:${PORT}`,
+      details: "Webhook integration verified.",
+    });
+
+    if (!outcome.ok) {
+      throw new HttpError(502, `Webhook test failed: ${outcome.error || "Unknown error"}`);
+    }
+    res.json({ ok: true, statusCode: outcome.statusCode, message: "Test notification delivered." });
+  }),
+);
+
+// Lightweight analytics & reverse proxy
+
+function hashVisitorIp(req: Request): string {
+  const forwarded = req.get("x-forwarded-for")?.split(",")[0]?.trim();
+  const ip = forwarded || req.ip || req.socket.remoteAddress || "unknown";
+  const day = new Date().toISOString().slice(0, 10);
+  return crypto.createHash("sha256").update(`${ip}:${day}`).digest("hex").slice(0, 16);
+}
+
+function normalizeReferrer(raw: string | undefined): string {
+  if (!raw) return "Direct";
+  const trimmed = raw.trim();
+  if (!trimmed) return "Direct";
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.host || trimmed.slice(0, 120);
+  } catch {
+    return trimmed.slice(0, 120);
+  }
+}
+
+function recordProjectAnalytics(input: {
+  projectId: number;
+  path: string;
+  method: string;
+  statusCode: number;
+  responseTimeMs: number;
+  userAgent: string;
+  referrer: string;
+  ipHash: string;
+}): void {
+  try {
+    db.prepare(
+      `INSERT INTO project_analytics
+        (project_id, path, method, status_code, response_time_ms, user_agent, referrer, ip_hash, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      input.projectId,
+      input.path.slice(0, 500) || "/",
+      input.method.slice(0, 16).toUpperCase() || "GET",
+      Math.max(100, Math.min(599, Math.floor(input.statusCode || 200))),
+      Math.max(0, Math.round(input.responseTimeMs || 0)),
+      input.userAgent.slice(0, 300),
+      input.referrer.slice(0, 200),
+      input.ipHash,
+      nowIso(),
+    );
+  } catch (error) {
+    console.warn("[analytics] insert failed:", errorMessage(error));
+  }
+}
+
+app.get("/analytics.js", (req, res) => {
+  const origin = `${req.protocol}://${req.get("host") || `localhost:${PORT}`}`;
+  const script = `(() => {
+  const s = document.currentScript;
+  const project = s && s.getAttribute("data-project");
+  if (!project) return;
+  const endpoint = ${JSON.stringify(`${origin}/api/analytics/collect`)};
+  let lastUrl = "";
+  const send = () => {
+    const url = location.pathname + location.search;
+    if (url === lastUrl) return;
+    lastUrl = url;
+    const nav = performance && performance.getEntriesByType ? performance.getEntriesByType("navigation")[0] : null;
+    const rt = nav && nav.responseEnd ? Math.round(nav.responseEnd) : 0;
+    const payload = JSON.stringify({
+      projectId: project,
+      path: location.pathname || "/",
+      method: "GET",
+      statusCode: 200,
+      responseTimeMs: rt,
+      referrer: document.referrer || ""
+    });
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon(endpoint, new Blob([payload], { type: "application/json" }));
+    } else {
+      fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: payload, keepalive: true }).catch(() => {});
+    }
+  };
+  const wrap = (fn) => function () { const r = fn.apply(this, arguments); setTimeout(send, 0); return r; };
+  history.pushState = wrap(history.pushState);
+  history.replaceState = wrap(history.replaceState);
+  window.addEventListener("popstate", send);
+  if (document.readyState === "complete") send(); else window.addEventListener("load", send, { once: true });
+})();`;
+  res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.send(script);
+});
+
+app.post(
+  "/api/analytics/collect",
+  asyncHandler(async (req, res) => {
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+    const project = getProjectBySlugOrId(String(body.projectId ?? ""));
+    if (!project) {
+      res.status(204).end();
+      return;
+    }
+
+    const reqPath = String(body.path ?? "/").trim() || "/";
+    const method = String(body.method ?? "GET").trim() || "GET";
+    const statusCode = Number(body.statusCode ?? 200);
+    const responseTimeMs = Number(body.responseTimeMs ?? 0);
+
+    recordProjectAnalytics({
+      projectId: project.id,
+      path: reqPath.startsWith("/") ? reqPath : `/${reqPath}`,
+      method,
+      statusCode: Number.isFinite(statusCode) ? statusCode : 200,
+      responseTimeMs: Number.isFinite(responseTimeMs) ? responseTimeMs : 0,
+      userAgent: req.get("user-agent") || "",
+      referrer: normalizeReferrer(typeof body.referrer === "string" ? body.referrer : req.get("referer")),
+      ipHash: hashVisitorIp(req),
+    });
+
+    res.status(204).end();
+  }),
+);
+
+app.get(
+  "/api/projects/:id/analytics",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    getProjectOrThrow(id);
+
+    const rangeParam = String(req.query.range ?? "24h").toLowerCase();
+    const range: "24h" | "7d" | "30d" =
+      rangeParam === "7d" ? "7d" : rangeParam === "30d" ? "30d" : "24h";
+
+    const now = Date.now();
+    const spanMs =
+      range === "24h" ? 24 * 3600_000 : range === "7d" ? 7 * 86_400_000 : 30 * 86_400_000;
+    const cutoffIso = new Date(now - spanMs).toISOString();
+
+    const rows = db
+      .prepare(
+        `SELECT path, method, status_code AS statusCode, response_time_ms AS responseTimeMs,
+                referrer, ip_hash AS ipHash, created_at AS createdAt
+         FROM project_analytics
+         WHERE project_id = ? AND created_at >= ?
+         ORDER BY created_at ASC`,
+      )
+      .all(id, cutoffIso) as Array<{
+      path: string;
+      method: string;
+      statusCode: number;
+      responseTimeMs: number;
+      referrer: string;
+      ipHash: string;
+      createdAt: string;
+    }>;
+
+    const visitors = new Set<string>();
+    let errorCount = 0;
+    let totalResponseMs = 0;
+    const statusBreakdown = { s2xx: 0, s3xx: 0, s4xx: 0, s5xx: 0 };
+    const pathCounts = new Map<string, { count: number; totalMs: number }>();
+    const referrerCounts = new Map<string, number>();
+
+    const bucketMap = new Map<string, { label: string; requests: number; errors: number }>();
+    if (range === "24h") {
+      for (let i = 23; i >= 0; i -= 1) {
+        const d = new Date(now - i * 3600_000);
+        const key = d.toISOString().slice(0, 13);
+        const label = `${d.getUTCHours().toString().padStart(2, "0")}:00`;
+        bucketMap.set(key, { label, requests: 0, errors: 0 });
+      }
+    } else {
+      const days = range === "7d" ? 7 : 30;
+      for (let i = days - 1; i >= 0; i -= 1) {
+        const d = new Date(now - i * 86_400_000);
+        const key = d.toISOString().slice(0, 10);
+        const label = key.slice(5);
+        bucketMap.set(key, { label, requests: 0, errors: 0 });
+      }
+    }
+
+    for (const row of rows) {
+      if (row.ipHash) visitors.add(row.ipHash);
+      totalResponseMs += row.responseTimeMs || 0;
+
+      const code = row.statusCode || 200;
+      if (code >= 500) statusBreakdown.s5xx += 1;
+      else if (code >= 400) statusBreakdown.s4xx += 1;
+      else if (code >= 300) statusBreakdown.s3xx += 1;
+      else statusBreakdown.s2xx += 1;
+
+      if (code >= 400) errorCount += 1;
+
+      const pEntry = pathCounts.get(row.path) ?? { count: 0, totalMs: 0 };
+      pEntry.count += 1;
+      pEntry.totalMs += row.responseTimeMs || 0;
+      pathCounts.set(row.path, pEntry);
+
+      const refKey = row.referrer || "Direct";
+      referrerCounts.set(refKey, (referrerCounts.get(refKey) ?? 0) + 1);
+
+      const bucketKey = range === "24h" ? row.createdAt.slice(0, 13) : row.createdAt.slice(0, 10);
+      const bucket = bucketMap.get(bucketKey);
+      if (bucket) {
+        bucket.requests += 1;
+        if (code >= 400) bucket.errors += 1;
+      }
+    }
+
+    const totalRequests = rows.length;
+    const errorRate = totalRequests > 0 ? round((errorCount / totalRequests) * 100, 1) : 0;
+    const avgResponseTimeMs = totalRequests > 0 ? Math.round(totalResponseMs / totalRequests) : 0;
+
+    const topPaths = Array.from(pathCounts.entries())
+      .map(([pathName, data]) => ({
+        path: pathName,
+        count: data.count,
+        avgResponseTimeMs: Math.round(data.totalMs / data.count),
+      }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 10);
+
+    const topReferrers = Array.from(referrerCounts.entries())
+      .map(([referrer, count]) => ({ referrer, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 10);
+
+    res.json({
+      range,
+      summary: {
+        totalRequests,
+        uniqueVisitors: visitors.size,
+        errorRate,
+        avgResponseTimeMs,
+      },
+      timeseries: Array.from(bucketMap.values()),
+      topPaths,
+      topReferrers,
+      statusBreakdown,
+    });
+  }),
+);
+
+app.use("/p/:slug", (req: Request & { rawBody?: Buffer }, res) => {
+  const project = getProjectBySlugOrId(req.params.slug || "");
+  if (!project) {
+    res.status(404).json({ error: "Project proxy route not found." });
+    return;
+  }
+  if (!project.currentHostPort || project.currentDeploymentStatus !== "success") {
+    res.status(503).json({
+      error: `${project.name} does not have an active running deployment.`,
+    });
+    return;
+  }
+
+  const upstreamPath = req.url || "/";
+  const startedAt = Date.now();
+  const headers: http.OutgoingHttpHeaders = { ...req.headers };
+  delete headers.host;
+  headers["x-forwarded-host"] = req.get("host") || "";
+  headers["x-forwarded-proto"] = req.protocol;
+
+  const proxyReq = http.request(
+    {
+      hostname: "127.0.0.1",
+      port: project.currentHostPort,
+      path: upstreamPath,
+      method: req.method,
+      headers,
+      timeout: 15_000,
+    },
+    (proxyRes) => {
+      const statusCode = proxyRes.statusCode || 200;
+      res.writeHead(statusCode, proxyRes.headers);
+      proxyRes.pipe(res);
+
+      proxyRes.on("end", () => {
+        recordProjectAnalytics({
+          projectId: project.id,
+          path: (upstreamPath.split("?")[0] || "/"),
+          method: req.method,
+          statusCode,
+          responseTimeMs: Date.now() - startedAt,
+          userAgent: req.get("user-agent") || "",
+          referrer: normalizeReferrer(req.get("referer")),
+          ipHash: hashVisitorIp(req),
+        });
+      });
+    },
+  );
+
+  proxyReq.on("error", () => {
+    const duration = Date.now() - startedAt;
+    recordProjectAnalytics({
+      projectId: project.id,
+      path: (upstreamPath.split("?")[0] || "/"),
+      method: req.method,
+      statusCode: 502,
+      responseTimeMs: duration,
+      userAgent: req.get("user-agent") || "",
+      referrer: normalizeReferrer(req.get("referer")),
+      ipHash: hashVisitorIp(req),
+    });
+    if (!res.headersSent) {
+      res.status(502).json({ error: `Could not reach ${project.name} container on port ${project.currentHostPort}.` });
+    }
+  });
+
+  if (req.rawBody && req.rawBody.length > 0 && req.method !== "GET" && req.method !== "HEAD") {
+    proxyReq.write(req.rawBody);
+    proxyReq.end();
+  } else if (req.method !== "GET" && req.method !== "HEAD") {
+    req.pipe(proxyReq);
+  } else {
+    proxyReq.end();
+  }
+});
+
 // GitHub webhook
 
 app.post(
   "/api/webhooks/github",
   asyncHandler(async (req, res) => {
-    if (GITHUB_WEBHOOK_SECRET) {
+    const event = req.get("x-github-event");
+    const payload = req.body as GitHubPushPayload;
+    const parsedRepo = normalizeGitHubUrl(
+      payload?.repository?.html_url || payload?.repository?.clone_url || "",
+    );
+    const matchedProject = parsedRepo ? getProjectByRepoUrl(parsedRepo.repoUrl) : undefined;
+    const expectedSecret = matchedProject?.webhookSecret || GITHUB_WEBHOOK_SECRET;
+
+    if (expectedSecret) {
       const signature = req.get("x-hub-signature-256") || "";
       const rawBody = (req as Request & { rawBody?: Buffer }).rawBody ?? Buffer.from("");
-      const digest = `sha256=${crypto
-        .createHmac("sha256", GITHUB_WEBHOOK_SECRET)
-        .update(rawBody)
-        .digest("hex")}`;
-      const signatureBuffer = Buffer.from(signature);
-      const digestBuffer = Buffer.from(digest);
+      const candidates = [matchedProject?.webhookSecret, GITHUB_WEBHOOK_SECRET].filter(
+        (s): s is string => Boolean(s),
+      );
 
-      if (
-        signatureBuffer.length !== digestBuffer.length ||
-        !crypto.timingSafeEqual(signatureBuffer, digestBuffer)
-      ) {
+      const valid = candidates.some((secret) => {
+        const digest = `sha256=${crypto
+          .createHmac("sha256", secret)
+          .update(rawBody)
+          .digest("hex")}`;
+        const sigBuf = Buffer.from(signature);
+        const digBuf = Buffer.from(digest);
+        return sigBuf.length === digBuf.length && crypto.timingSafeEqual(sigBuf, digBuf);
+      });
+
+      if (!valid) {
         throw new HttpError(401, "Invalid GitHub webhook signature.");
       }
     }
 
-    const event = req.get("x-github-event");
     if (event === "ping") {
       res.json({ ok: true, message: "pong" });
       return;
@@ -2166,7 +4465,6 @@ app.post(
       return;
     }
 
-    const payload = req.body as GitHubPushPayload;
     const branchRef = payload.ref || "";
     if (payload.deleted || !branchRef.startsWith("refs/heads/")) {
       res.status(202).json({ ok: true, ignored: true, reason: "Not a branch push." });
@@ -2174,15 +4472,13 @@ app.post(
     }
 
     const branch = branchRef.slice("refs/heads/".length);
-    const parsed = normalizeGitHubUrl(
-      payload.repository?.html_url || payload.repository?.clone_url || "",
-    );
+    const parsed = parsedRepo;
 
     if (!parsed) {
       throw new HttpError(400, "Webhook payload does not include a valid GitHub repository URL.");
     }
 
-    const project = getProjectByRepoUrl(parsed.repoUrl);
+    const project = matchedProject ?? getProjectByRepoUrl(parsed.repoUrl);
     if (!project) {
       throw new HttpError(
         404,
@@ -2240,6 +4536,20 @@ app.use((error: unknown, req: Request, res: Response, _next: NextFunction) => {
   res.status(status).json({ error: message || "Unexpected server error." });
 });
 
+io.use((socket, next) => {
+  const user = getAuthenticatedUserFromHeaders(
+    socket.handshake.headers.cookie,
+    typeof socket.handshake.auth?.token === "string"
+      ? `Bearer ${socket.handshake.auth.token}`
+      : undefined,
+  );
+  if (!user) {
+    next(new Error("Authentication required."));
+    return;
+  }
+  next();
+});
+
 io.on("connection", (socket) => {
   socket.emit("server:hello", {
     message: "Connected to DeployDeck",
@@ -2255,6 +4565,60 @@ const statsTimer = setInterval(() => {
     .catch((error) => console.error("[stats] broadcast failed:", errorMessage(error)));
 }, 4_000);
 statsTimer.unref();
+
+const lastKnownRunningProjects = new Map<number, string>();
+
+async function monitorManagedContainers(): Promise<void> {
+  const status = await getDockerStatus();
+  if (!status.available) return;
+
+  try {
+    const containers = await docker.listContainers({
+      all: true,
+      filters: { label: ["devportal.managed=true"] },
+    });
+
+    const currentlyRunning = new Map<number, string>();
+    const exitedByProject = new Map<number, Docker.ContainerInfo>();
+
+    for (const c of containers) {
+      const pid = Number(c.Labels?.["devportal.project"]);
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      if (c.State === "running") {
+        currentlyRunning.set(pid, c.Id);
+      } else if (!exitedByProject.has(pid)) {
+        exitedByProject.set(pid, c);
+      }
+    }
+
+    for (const [pid, prevCid] of lastKnownRunningProjects.entries()) {
+      if (!currentlyRunning.has(pid) && !isProjectDeploying(pid)) {
+        const proj = getProject(pid);
+        const stoppedInfo = exitedByProject.get(pid);
+        if (proj && (!stoppedInfo || stoppedInfo.Id === prevCid || stoppedInfo.State !== "running")) {
+          dispatchNotificationWebhooks("container_stop", proj.id, {
+            projectName: proj.name,
+            branch: proj.branch,
+            status: stoppedInfo?.State ? `Exited (${stoppedInfo.State})` : "Stopped",
+            details: stoppedInfo?.Status || `Container ${prevCid.slice(0, 12)} stopped unexpectedly.`,
+          });
+        }
+      }
+    }
+
+    lastKnownRunningProjects.clear();
+    for (const [pid, cid] of currentlyRunning.entries()) {
+      lastKnownRunningProjects.set(pid, cid);
+    }
+  } catch {
+    // Ignore transient docker polling failures.
+  }
+}
+
+const containerWatchTimer = setInterval(() => {
+  void monitorManagedContainers();
+}, 15_000);
+containerWatchTimer.unref();
 
 httpServer.listen(PORT, HOST, () => {
   console.log(`DeployDeck backend listening on http://${HOST}:${PORT}`);
@@ -2272,6 +4636,7 @@ process.on("uncaughtException", (error) => {
 function shutdown(signal: string): void {
   console.log(`\n${signal} received, shutting down DeployDeck...`);
   clearInterval(statsTimer);
+  clearInterval(containerWatchTimer);
   httpServer.close(() => {
     try {
       db.close();

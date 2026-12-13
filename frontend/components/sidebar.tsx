@@ -1,18 +1,20 @@
 "use client";
 
 import { useEffect } from "react";
-import { Server, X } from "lucide-react";
+import { LogOut, Server, User, X } from "lucide-react";
 import { NAV_ITEMS } from "@/lib/navigation";
-import type { ServerStats, ViewId } from "@/lib/types";
+import type { AuthUser, ServerStats, ViewId } from "@/lib/types";
 import Logo from "./logo";
 
 interface SidebarProps {
   view: ViewId;
   onNavigate: (view: ViewId) => void;
   stats: ServerStats | null;
+  user?: AuthUser | null;
   connected: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  onLogout?: () => void;
 }
 
 function StatusLine({
@@ -42,8 +44,10 @@ function SidebarContent({
   view,
   onNavigate,
   stats,
+  user,
   connected,
   onCloseMobile,
+  onLogout,
   mobile = false,
 }: Omit<SidebarProps, "mobileOpen"> & { mobile?: boolean }) {
   const activeBuilds =
@@ -149,11 +153,24 @@ function SidebarContent({
         </div>
       </nav>
 
-      <div className="p-3">
+      <div className="space-y-2 p-3">
         <div className="space-y-2 rounded-lg border border-line bg-panel/70 px-3 py-2.5">
           <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-dim">
             System
           </p>
+          <StatusLine
+            label="Host Disk"
+            value={
+              stats?.diskUsage !== null && stats?.diskUsage !== undefined
+                ? `${stats.diskUsage.toFixed(0)}% used`
+                : "—"
+            }
+            tone={
+              stats?.diskUsage !== null && stats?.diskUsage !== undefined && stats.diskUsage >= 85
+                ? "warn"
+                : "ok"
+            }
+          />
           <StatusLine
             label="Realtime"
             value={connected ? "Connected" : "Offline"}
@@ -171,6 +188,31 @@ function SidebarContent({
             tone={dockerReady ? "ok" : "warn"}
           />
         </div>
+
+        {user ? (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-panel/70 px-3 py-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <User className="h-3.5 w-3.5 shrink-0 text-accent" />
+              <div className="min-w-0">
+                <p className="truncate font-mono text-[11px] font-medium text-fg">
+                  {user.username}
+                </p>
+                <p className="text-[9.5px] uppercase tracking-wider text-dim">{user.role}</p>
+              </div>
+            </div>
+            {onLogout ? (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="icon-btn h-7 w-7 shrink-0 hover:border-danger/30 hover:text-danger"
+                title="Sign out"
+                aria-label="Sign out"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </aside>
   );
@@ -180,9 +222,11 @@ export default function Sidebar({
   view,
   onNavigate,
   stats,
+  user,
   connected,
   mobileOpen,
   onCloseMobile,
+  onLogout,
 }: SidebarProps) {
   useEffect(() => {
     if (!mobileOpen) return;
@@ -207,8 +251,10 @@ export default function Sidebar({
           view={view}
           onNavigate={onNavigate}
           stats={stats}
+          user={user}
           connected={connected}
           onCloseMobile={onCloseMobile}
+          onLogout={onLogout}
         />
       </div>
 
@@ -225,8 +271,10 @@ export default function Sidebar({
               view={view}
               onNavigate={onNavigate}
               stats={stats}
+              user={user}
               connected={connected}
               onCloseMobile={onCloseMobile}
+              onLogout={onLogout}
               mobile
             />
           </div>

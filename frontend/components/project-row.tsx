@@ -37,6 +37,7 @@ interface ProjectRowProps {
   onDeploy: (project: Project) => void;
   onDelete: (project: Project) => Promise<void>;
   onOpenLogs: (deployment: Deployment) => void;
+  onSelectProject?: (project: Project) => void;
 }
 
 export default function ProjectRow({
@@ -46,6 +47,7 @@ export default function ProjectRow({
   onDeploy,
   onDelete,
   onOpenLogs,
+  onSelectProject,
 }: ProjectRowProps) {
   const { pushToast } = useToast();
   const [commits, setCommits] = useState<Commit[]>([]);
@@ -188,8 +190,18 @@ export default function ProjectRow({
             ) : null}
           </span>
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <p className="truncate text-[13px] font-medium text-fg">{project.name}</p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onSelectProject ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectProject(project)}
+                  className="truncate text-left text-[13px] font-medium text-fg transition hover:text-accent"
+                >
+                  {project.name}
+                </button>
+              ) : (
+                <p className="truncate text-[13px] font-medium text-fg">{project.name}</p>
+              )}
               <a
                 href={project.repoUrl}
                 target="_blank"
@@ -199,6 +211,11 @@ export default function ProjectRow({
               >
                 <ExternalLink className="h-3 w-3" />
               </a>
+              {project.framework ? (
+                <span className="rounded border border-line bg-raised px-1.5 py-0.5 font-mono text-[9.5px] text-muted">
+                  Framework: {project.framework}
+                </span>
+              ) : null}
             </div>
             <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[10.5px] text-dim">
               <span className="truncate font-mono" title={repoPath}>

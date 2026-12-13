@@ -1,15 +1,24 @@
 import type {
+  AuthStatusResponse,
+  AuthUser,
   CommitsResponse,
   ContainersResponse,
   CreateProjectPayload,
   Deployment,
   DeploymentLogsResponse,
+  DomainVerifyResponse,
   EnvVar,
   NotificationItem,
+  NotificationWebhook,
   Project,
+  ProjectAnalyticsResponse,
+  ProjectDomain,
   ProjectEnvResponse,
+  ProjectOverviewResponse,
+  RuntimeLogsResponse,
   ServerStats,
   SettingsResponse,
+  UpdateProjectPayload,
 } from "./types";
 
 export class ApiError extends Error {
@@ -55,6 +64,14 @@ export function deployedAppUrl(hostPort: number | null | undefined): string | nu
   return `http://${host}:${hostPort}`;
 }
 
+export function projectProxyUrl(slugOrId: string | number): string {
+  return `${getApiBase()}/p/${encodeURIComponent(String(slugOrId))}/`;
+}
+
+export function analyticsScriptTag(projectId: number): string {
+  return `<script src="${getApiBase()}/analytics.js" data-project="${projectId}"></script>`;
+}
+
 function networkError(base: string, error: unknown): ApiError {
   const detail = error instanceof Error ? error.message : String(error);
   return new ApiError(
@@ -75,6 +92,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     response = await fetch(`${base}${path}`, {
       ...init,
       headers,
+      credentials: "include",
       cache: "no-store",
     });
   } catch (error) {
@@ -108,6 +126,24 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  getAuthStatus: () => request<AuthStatusResponse>("/api/auth/status"),
+
+  setupAdmin: (input: { username: string; password: string }) =>
+    request<{ user: AuthUser }>("/api/auth/setup", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  login: (input: { username: string; password: string }) =>
+    request<{ user: AuthUser }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+
+  getMe: () => request<{ user: AuthUser }>("/api/auth/me"),
+
   getStats: () => request<ServerStats>("/api/stats"),
 
   getProjects: () => request<Project[]>("/api/projects"),
@@ -118,10 +154,57 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
+  updateProject: (id: number, input: UpdateProjectPayload) =>
+    request<Project>(`/api/projects/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+
+  rotateWebhookSecret: (id: number) =>
+    request<{ project: Project; webhookSecret: string }>(`/api/projects/${id}/webhook-secret/rotate`, {
+      method: "POST",
+    }),
+
   deleteProject: (id: number) =>
     request<{ ok: boolean; message: string }>(`/api/projects/${id}`, {
       method: "DELETE",
     }),
+
+  getProjectOverview: (id: number) =>
+    request<ProjectOverviewResponse>(`/api/projects/${id}/overview`),
+
+  projectContainerAction: (id: number, action: "start" | "stop" | "restart") =>
+    request<{ ok: boolean; message: string }>(`/api/projects/${id}/container/${action}`, {
+      method: "POST",
+    }),
+
+  getProjectRuntimeLogs: (id: number, tail = 200) =>
+    request<RuntimeLogsResponse>(`/api/projects/${id}/runtime-logs?tail=${encodeURIComponent(String(tail))}`),
+
+  getProjectRuntimeLogsStreamUrl: (id: number, tail = 100) =>
+    `${getApiBase()}/api/projects/${id}/runtime-logs/stream?tail=${encodeURIComponent(String(tail))}`,
+
+  getProjectDeployments: (id: number, limit = 100) =>
+    request<Deployment[]>(`/api/projects/${id}/deployments?limit=${encodeURIComponent(String(limit))}`),
+
+  getProjectAnalytics: (id: number, range: "24h" | "7d" | "30d" = "24h") =>
+    request<ProjectAnalyticsResponse>(`/api/projects/${id}/analytics?range=${range}`),
+
+  getProjectDomains: (id: number) => request<ProjectDomain[]>(`/api/projects/${id}/domains`),
+
+  addProjectDomain: (id: number, input: { domain: string; sslEnabled?: boolean }) =>
+    request<ProjectDomain>(`/api/projects/${id}/domains`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  deleteProjectDomain: (id: number, domainId: number) =>
+    request<{ ok: boolean }>(`/api/projects/${id}/domains/${domainId}`, {
+      method: "DELETE",
+    }),
+
+  verifyProjectDomain: (id: number, domainId: number) =>
+    request<DomainVerifyResponse>(`/api/projects/${id}/domains/${domainId}/verify`),
 
   getCommits: (id: number) => request<CommitsResponse>(`/api/projects/${id}/commits`),
 
@@ -135,7 +218,7 @@ export const api = {
 
   deployProject: (
     id: number,
-    input?: { commitSha?: string | null; commitMessage?: string | null },
+    input?: { commitSha?: string | null; commitMessage?: string | null; noCache?: boolean },
   ) =>
     request<{ deployment: Deployment }>(`/api/projects/${id}/deploy`, {
       method: "POST",
@@ -148,9 +231,70 @@ export const api = {
   getDeploymentLogs: (id: number) =>
     request<DeploymentLogsResponse>(`/api/deployments/${id}/logs`),
 
+  deleteDeployment: (id: number) =>
+    request<{ ok: boolean; message: string }>(`/api/deployments/${id}`, {
+      method: "DELETE",
+    }),
+
   rollbackDeployment: (id: number) =>
     request<{ ok: boolean; deployment: Deployment; message: string }>(
       `/api/deployments/${id}/rollback`,
+      { method: "POST" },
+    ),
+
+  getNotificationWebhooks: (projectId?: number | "global") =>
+    request<NotificationWebhook[]>(
+      projectId !== undefined
+        ? `/api/notification-webhooks?projectId=${encodeURIComponent(String(projectId))}`
+        : "/api/notification-webhooks",
+    ),
+
+  createNotificationWebhook: (input: {
+    projectId?: number | null;
+    name?: string;
+    provider?: string;
+    url: string;
+    onSuccess?: boolean;
+    onFailure?: boolean;
+    onContainerStop?: boolean;
+    enabled?: boolean;
+  }) =>
+    request<NotificationWebhook>("/api/notification-webhooks", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  updateNotificationWebhook: (
+    id: number,
+    input: Partial<{
+      name: string;
+      provider: string;
+      url: string;
+      onSuccess: boolean;
+      onFailure: boolean;
+      onContainerStop: boolean;
+      enabled: boolean;
+    }>,
+  ) =>
+    request<NotificationWebhook>(`/api/notification-webhooks/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+
+  deleteNotificationWebhook: (id: number) =>
+    request<{ ok: boolean }>(`/api/notification-webhooks/${id}`, {
+      method: "DELETE",
+    }),
+
+  testNotificationWebhook: (id: number) =>
+    request<{ ok: boolean; statusCode: number; message: string }>(
+      `/api/notification-webhooks/${id}/test`,
+      { method: "POST" },
+    ),
+
+  pruneDockerImages: () =>
+    request<{ ok: boolean; reclaimedSpace: string; output: string; message: string }>(
+      "/api/docker/prune",
       { method: "POST" },
     ),
 

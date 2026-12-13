@@ -31,6 +31,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const instance = io(getSocketUrl(), {
       autoConnect: true,
+      withCredentials: true,
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1_000,

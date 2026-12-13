@@ -18,6 +18,10 @@ export interface ServerStats {
   memoryUsed: number;
   memoryFree: number;
   memoryUsage: number;
+  diskTotal: number | null;
+  diskUsed: number | null;
+  diskFree: number | null;
+  diskUsage: number | null;
   uptime: number;
   processUptime: number;
   totalDeployments: number;
@@ -38,6 +42,15 @@ export interface Project {
   testCommand: string | null;
   dockerImage: string | null;
   containerPort: number;
+  hostPort: number | null;
+  rootDir: string;
+  dockerfilePath: string;
+  restartPolicy: string;
+  useBuildCache: boolean;
+  webhookSecret: string | null;
+  framework: string | null;
+  healthCheckPath: string;
+  healthCheckTimeout: number;
   imageBase: string;
   currentDeploymentId: number | null;
   createdAt: string;
@@ -45,6 +58,114 @@ export interface Project {
   currentDeploymentStatus: string | null;
   currentDeploymentImage: string | null;
   currentHostPort: number | null;
+  currentCommitSha: string | null;
+  currentCommitMessage: string | null;
+}
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  role: string;
+  createdAt: string;
+}
+
+export interface AuthStatusResponse {
+  initialized: boolean;
+  user: AuthUser | null;
+}
+
+export interface ContainerStats {
+  cpuPerc: string;
+  memUsage: string;
+  memPerc: string;
+  netIo: string;
+  blockIo: string;
+  pids: string;
+  cpuPercent: number;
+  memPercent: number;
+}
+
+export interface ProjectOverviewResponse {
+  project: Project;
+  activeDeployment: Deployment | null;
+  latestDeployment: Deployment | null;
+  currentDeployment: Deployment | null;
+  dockerAvailable: boolean;
+  container: (ContainerInfo & { startedAt: string | null }) | null;
+  containerStats: ContainerStats | null;
+}
+
+export interface RuntimeLogsResponse {
+  logs: string;
+  containerId: string | null;
+  containerState: string | null;
+  exists: boolean;
+  dockerAvailable: boolean;
+  error: string | null;
+}
+
+export interface ProjectAnalyticsResponse {
+  range: "24h" | "7d" | "30d";
+  summary: {
+    totalRequests: number;
+    uniqueVisitors: number;
+    errorRate: number;
+    avgResponseTimeMs: number;
+  };
+  timeseries: Array<{ label: string; requests: number; errors: number }>;
+  topPaths: Array<{ path: string; count: number; avgResponseTimeMs: number }>;
+  topReferrers: Array<{ referrer: string; count: number }>;
+  statusBreakdown: {
+    s2xx: number;
+    s3xx: number;
+    s4xx: number;
+    s5xx: number;
+  };
+}
+
+export interface ProjectDomain {
+  id: number;
+  projectId: number;
+  domain: string;
+  sslEnabled: boolean;
+  createdAt: string;
+}
+
+export interface DomainVerifyResponse {
+  domain: string;
+  resolvedIps: string[];
+  serverPublicIp: string | null;
+  matchesServer: boolean;
+  error: string | null;
+}
+
+export interface NotificationWebhook {
+  id: number;
+  projectId: number | null;
+  name: string;
+  provider: "discord" | "slack" | "custom" | string;
+  url: string;
+  onSuccess: boolean;
+  onFailure: boolean;
+  onContainerStop: boolean;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpdateProjectPayload {
+  name?: string;
+  branch?: string;
+  rootDir?: string;
+  dockerfilePath?: string;
+  containerPort?: number;
+  hostPort?: number | null;
+  testCommand?: string;
+  dockerImage?: string;
+  restartPolicy?: string;
+  useBuildCache?: boolean;
+  healthCheckPath?: string;
+  healthCheckTimeout?: number;
 }
 
 export type DeploymentStatus = "queued" | "running" | "success" | "failed";
