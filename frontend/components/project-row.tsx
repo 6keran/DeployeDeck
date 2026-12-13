@@ -2,14 +2,17 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   ArrowUpRight,
   ChevronDown,
   ExternalLink,
   GitBranch,
   Github,
+  KeyRound,
   Loader2,
   RefreshCw,
   Rocket,
+  Save,
   ScrollText,
   TestTube2,
   Trash2,
@@ -18,7 +21,14 @@ import {
 import { api, deployedAppUrl } from "@/lib/api";
 import { shortSha, timeAgo } from "@/lib/format";
 import type { Commit, Deployment, Project } from "@/lib/types";
+import EnvVarsEditor, {
+  type EnvVarDraft,
+  toEnvVarDrafts,
+  toEnvVarPayloads,
+  validateEnvVarDrafts,
+} from "./env-vars-editor";
 import StatusBadge from "./status-badge";
+import { useToast } from "./toast-provider";
 
 interface ProjectRowProps {
   project: Project;
@@ -37,6 +47,7 @@ export default function ProjectRow({
   onDelete,
   onOpenLogs,
 }: ProjectRowProps) {
+  const { pushToast } = useToast();
   const [commits, setCommits] = useState<Commit[]>([]);
   const [commitsLoading, setCommitsLoading] = useState(true);
   const [commitsError, setCommitsError] = useState<string | null>(null);
@@ -44,6 +55,13 @@ export default function ProjectRow({
   const [expanded, setExpanded] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [envRows, setEnvRows] = useState<EnvVarDraft[]>([]);
+  const [envLoading, setEnvLoading] = useState(false);
+  const [envLoaded, setEnvLoaded] = useState(false);
+  const [envReloadToken, setEnvReloadToken] = useState(0);
+  const [envSaving, setEnvSaving] = useState(false);
+  const [envDirty, setEnvDirty] = useState(false);
+  const [envError, setEnvError] = useState<string | null>(null);
 
   const repoPath = useMemo(
     () => project.repoUrl.replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, ""),
@@ -74,6 +92,73 @@ export default function ProjectRow({
     };
   }, [project.id, project.lastDeployedAt, refreshToken]);
 
+  useEffect(() => {
+    if (!expanded || envLoaded) return;
+
+    let cancelled = false;
+    setEnvLoading(true);
+    setEnvError(null);
+
+    api
+      .getProjectEnv(project.id)
+      .then((response) => {
+        if (cancelled) return;
+        setEnvRows(toEnvVarDrafts(response.vars));
+        setEnvLoaded(true);
+        setEnvDirty(false);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setEnvError(
+          error instanceof Error ? error.message : "Could not load environment variables.",
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setEnvLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [expanded, envLoaded, envReloadToken, project.id]);
+
+  const saveEnv = async () => {
+    const validationError = validateEnvVarDrafts(envRows);
+    if (validationError) {
+      setEnvError(validationError);
+      return;
+    }
+
+    setEnvSaving(true);
+    setEnvError(null);
+    const revealedByKey = new Map(
+      envRows.filter((row) => row.key.trim()).map((row) => [row.key.trim(), row.revealed]),
+    );
+
+    try {
+      const response = await api.saveProjectEnv(project.id, toEnvVarPayloads(envRows));
+      setEnvRows(
+        toEnvVarDrafts(response.vars).map((row) => ({
+          ...row,
+          revealed: revealedByKey.get(row.key) ?? false,
+        })),
+      );
+      setEnvDirty(false);
+      setEnvLoaded(true);
+      pushToast({
+        type: "success",
+        title: "Environment variables saved",
+        message: `${project.name} (${response.vars.length} variable${response.vars.length === 1 ? "" : "s"}).`,
+      });
+    } catch (error) {
+      setEnvError(
+        error instanceof Error ? error.message : "Could not save environment variables.",
+      );
+    } finally {
+      setEnvSaving(false);
+    }
+  };
+
   const appUrl = deployedAppUrl(project.currentHostPort);
   const isLive =
     project.currentDeploymentStatus === "success" &&
@@ -94,7 +179,7 @@ export default function ProjectRow({
 
   return (
     <div className="border-b border-line last:border-b-0">
-      <div className="flex flex-col gap-3 px-4 py-4 transition hover:bg-white/[0.018] xl:grid xl:grid-cols-[minmax(240px,1.3fr)_150px_minmax(200px,1fr)_190px] xl:items-center xl:gap-5">
+      <div className="flex flex-col gap-3 px-4 py-4 transition hover:bg-white/[0.018] xl:grid xl:grid-cols-[minmax(240px,1.3fr)_150px_minmax(200px,1fr)_240px] xl:items-center xl:gap-5">
         <div className="flex min-w-0 items-center gap-3">
           <span className="relative grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-raised">
             <Github className="h-4 w-4 text-muted" strokeWidth={1.8} />
@@ -224,6 +309,16 @@ export default function ProjectRow({
               <ScrollText className="h-3.5 w-3.5" />
             </button>
           ) : null}
+
+          <button
+            type="button"
+            onClick={() => setExpanded(true)}
+            className="btn-secondary h-7 px-2 text-[11px]"
+            title="Configure environment variables"
+          >
+            <KeyRound className="h-3 w-3" />
+            Env
+          </button>
 
           <button
             type="button"
@@ -416,6 +511,69 @@ export default function ProjectRow({
             <p className="mt-3 truncate font-mono text-[9.5px] text-dim" title={project.imageBase}>
               image base · {project.imageBase}
             </p>
+          </div>
+
+          <div className="border-t border-line pt-4 md:col-span-2">
+            {envError ? (
+              <div
+                role="alert"
+                className="mb-3 flex items-start gap-2 rounded-md border border-danger/20 bg-danger/[0.06] px-3 py-2"
+              >
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
+                <p className="text-[11px] leading-5 text-danger/90">{envError}</p>
+              </div>
+            ) : null}
+
+            {envLoading && !envLoaded ? (
+              <div className="space-y-2 rounded-md border border-line bg-panel/60 p-3">
+                <div className="skeleton h-4 w-44" />
+                <div className="skeleton h-8 w-full" />
+              </div>
+            ) : (
+              <div className="space-y-3 rounded-md border border-line bg-panel/60 p-3.5">
+                <EnvVarsEditor
+                  rows={envRows}
+                  onChange={(next) => {
+                    setEnvRows(next);
+                    setEnvDirty(true);
+                    setEnvError(null);
+                  }}
+                  disabled={envSaving}
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/70 pt-3">
+                  <span className="text-[10.5px] text-dim">
+                    {envDirty
+                      ? "Unsaved changes — redeploy after saving to apply to running containers."
+                      : "Synced with database and runtime env file."}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {!envLoaded ? (
+                      <button
+                        type="button"
+                        onClick={() => setEnvReloadToken((token) => token + 1)}
+                        className="btn-secondary h-7 px-2.5 text-[11px]"
+                      >
+                        Retry load
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => void saveEnv()}
+                      disabled={envSaving || (!envDirty && envLoaded)}
+                      className="btn-primary h-7 px-3 text-[11px]"
+                    >
+                      {envSaving ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Save className="h-3 w-3" />
+                      )}
+                      {envSaving ? "Saving…" : "Save variables"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       ) : null}

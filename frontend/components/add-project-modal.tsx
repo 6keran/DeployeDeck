@@ -1,10 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   AlertCircle,
-  Check,
-  Copy,
   Github,
   GitBranch,
   Loader2,
@@ -15,6 +13,12 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { CreateProjectPayload, Project } from "@/lib/types";
+import DockerfileGuide from "./dockerfile-guide";
+import EnvVarsEditor, {
+  type EnvVarDraft,
+  toEnvVarPayloads,
+  validateEnvVarDrafts,
+} from "./env-vars-editor";
 import { Modal } from "./modal";
 import { useToast } from "./toast-provider";
 
@@ -27,98 +31,9 @@ const EMPTY_FORM = {
   containerPort: "3000",
 };
 
-const DOCKERFILES = {
-  HTML: ["FROM nginx:alpine", "COPY . /usr/share/nginx/html", "EXPOSE 80"].join("\n"),
-  React: [
-    "FROM node:22-alpine AS builder",
-    "WORKDIR /app",
-    "COPY package*.json ./",
-    "RUN npm install",
-    "COPY . .",
-    "RUN npm run build",
-    "",
-    "FROM nginx:alpine",
-    "COPY --from=builder /app/dist /usr/share/nginx/html",
-    "EXPOSE 80",
-  ].join("\n"),
-};
-
 function deriveName(repoUrl: string): string {
   const match = repoUrl.trim().match(/^https?:\/\/github\.com\/[^/]+\/([^/?#]+?)(?:\.git)?\/?$/i);
   return match ? match[1] : "";
-}
-
-function DockerfileGuide() {
-  const [template, setTemplate] = useState<keyof typeof DOCKERFILES>("HTML");
-  const [copied, setCopied] = useState(false);
-  const copiedTimeout = useRef<number | null>(null);
-  const dockerfile = DOCKERFILES[template];
-
-  useEffect(
-    () => () => {
-      if (copiedTimeout.current !== null) window.clearTimeout(copiedTimeout.current);
-    },
-    [],
-  );
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(dockerfile);
-    } catch {
-      const textarea = document.createElement("textarea");
-      textarea.value = dockerfile;
-      textarea.style.position = "fixed";
-      textarea.style.opacity = "0";
-      document.body.appendChild(textarea);
-      textarea.select();
-      document.execCommand("copy");
-      document.body.removeChild(textarea);
-    }
-
-    setCopied(true);
-    if (copiedTimeout.current !== null) window.clearTimeout(copiedTimeout.current);
-    copiedTimeout.current = window.setTimeout(() => setCopied(false), 2_000);
-  };
-
-  return (
-    <div className="space-y-2.5">
-      <p className="text-[11px] leading-5 text-dim">
-        Add a Dockerfile to the root of your Git repository before deploying.
-      </p>
-      <div className="overflow-hidden rounded-md border border-line bg-[#0a0b0d]">
-        <div className="flex items-center justify-between border-b border-line px-2 py-1.5">
-          <div className="flex items-center gap-1" role="group" aria-label="Dockerfile template">
-            {(["HTML", "React"] as const).map((option) => (
-              <button
-                key={option}
-                type="button"
-                aria-pressed={template === option}
-                onClick={() => setTemplate(option)}
-                className={`rounded px-2 py-1 text-[10.5px] transition ${
-                  template === option
-                    ? "bg-white/[0.08] text-fg"
-                    : "text-dim hover:bg-white/[0.04] hover:text-fg"
-                }`}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={() => void copy()}
-            className="inline-flex items-center gap-1.5 rounded px-2 py-1 text-[10.5px] text-dim transition hover:bg-white/[0.05] hover:text-fg"
-          >
-            {copied ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
-            {copied ? "Copied!" : "Copy"}
-          </button>
-        </div>
-        <pre className="overflow-x-auto p-3 font-mono text-[11px] leading-[1.65] text-muted">
-          <code>{dockerfile}</code>
-        </pre>
-      </div>
-    </div>
-  );
 }
 
 export default function AddProjectModal({
@@ -132,6 +47,7 @@ export default function AddProjectModal({
 }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [nameTouched, setNameTouched] = useState(false);
+  const [envRows, setEnvRows] = useState<EnvVarDraft[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { pushToast } = useToast();
@@ -140,6 +56,7 @@ export default function AddProjectModal({
     if (!open) return;
     setForm(EMPTY_FORM);
     setNameTouched(false);
+    setEnvRows([]);
     setError(null);
     setSubmitting(false);
   }, [open]);
@@ -177,6 +94,14 @@ export default function AddProjectModal({
       return;
     }
 
+    const envError = validateEnvVarDrafts(envRows);
+    if (envError) {
+      setError(envError);
+      return;
+    }
+
+    const envVars = toEnvVarPayloads(envRows);
+
     const payload: CreateProjectPayload = {
       name: form.name.trim(),
       repoUrl: form.repoUrl.trim(),
@@ -184,6 +109,7 @@ export default function AddProjectModal({
       testCommand: form.testCommand.trim(),
       dockerImage: form.dockerImage.trim(),
       containerPort: port,
+      ...(envVars.length > 0 ? { envVars } : {}),
     };
 
     setSubmitting(true);
@@ -388,6 +314,18 @@ export default function AddProjectModal({
                 <code className="font-mono text-muted">docker login</code> on the host first.
               </p>
             </div>
+          </section>
+
+          <section>
+            <EnvVarsEditor
+              rows={envRows}
+              onChange={(next) => {
+                setError(null);
+                setEnvRows(next);
+              }}
+              disabled={submitting}
+              compact
+            />
           </section>
 
           <div className="flex items-start gap-2.5 rounded-lg border border-accent/15 bg-accent/[0.04] px-3 py-2.5">

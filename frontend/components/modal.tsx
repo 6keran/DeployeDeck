@@ -23,6 +23,8 @@ export function Modal({
 }: ModalProps) {
   const [mounted, setMounted] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     setMounted(true);
@@ -35,15 +37,17 @@ export function Modal({
     document.body.style.overflow = "hidden";
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKeyDown);
 
     const focusTimer = window.setTimeout(() => {
       const panel = panelRef.current;
       if (!panel) return;
-      const autoFocusTarget = panel.querySelector<HTMLElement>("[autofocus]");
-      (autoFocusTarget ?? panel).focus();
+      // Preserve focus if an autoFocus input or user interaction already focused inside the dialog.
+      if (panel.contains(document.activeElement)) return;
+      const autoFocusTarget = panel.querySelector<HTMLElement>("[autofocus], [data-autofocus]");
+      (autoFocusTarget ?? panel).focus({ preventScroll: true });
     }, 40);
 
     return () => {
@@ -51,7 +55,7 @@ export function Modal({
       window.removeEventListener("keydown", onKeyDown);
       window.clearTimeout(focusTimer);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!mounted) return null;
 

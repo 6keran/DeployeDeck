@@ -25,6 +25,7 @@ const DATA_DIR = process.env.DATA_DIR
   : path.join(PROJECT_ROOT, "data");
 const LOGS_DIR = path.join(DATA_DIR, "logs");
 const WORKSPACES_DIR = path.join(DATA_DIR, "workspaces");
+const ENVS_DIR = path.join(DATA_DIR, "envs");
 const DB_PATH = process.env.DATABASE_PATH
   ? path.resolve(process.env.DATABASE_PATH)
   : path.join(DATA_DIR, "portal.db");
@@ -36,7 +37,7 @@ const GITHUB_WEBHOOK_SECRET = (process.env.GITHUB_WEBHOOK_SECRET || "").trim();
 const KEEP_WORKSPACES = process.env.KEEP_WORKSPACES === "true";
 const GITHUB_CACHE_TTL_MS = Number(process.env.GITHUB_CACHE_TTL_MS || 60_000);
 
-for (const dir of [DATA_DIR, LOGS_DIR, WORKSPACES_DIR]) {
+for (const dir of [DATA_DIR, LOGS_DIR, WORKSPACES_DIR, ENVS_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -91,10 +92,22 @@ db.exec(`
     FOREIGN KEY (deployment_id) REFERENCES deployments(id) ON DELETE CASCADE
   );
 
+  CREATE TABLE IF NOT EXISTS project_env_vars (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(project_id, key),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );
+
   CREATE INDEX IF NOT EXISTS idx_deployments_project ON deployments(project_id);
   CREATE INDEX IF NOT EXISTS idx_deployments_status ON deployments(status);
   CREATE INDEX IF NOT EXISTS idx_deployments_created ON deployments(created_at);
   CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at);
+  CREATE INDEX IF NOT EXISTS idx_project_env_vars_project ON project_env_vars(project_id);
 `);
 
 // App / socket / docker
@@ -229,6 +242,11 @@ interface CommitSummary {
 interface DeploymentLogger {
   log: LogFn;
   close: () => Promise<void>;
+}
+
+interface EnvVarEntry {
+  key: string;
+  value: string;
 }
 
 interface CreateProjectInput {
@@ -922,6 +940,183 @@ function releaseHostPort(port: number): void {
   reservedPorts.delete(port);
 }
 
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const NON_SECRET_LITERALS = new Set([
+  "production",
+  "development",
+  "localhost",
+  "127.0.0.1",
+  "0.0.0.0",
+]);
+
+function validateAndNormalizeEnvVars(raw: unknown): EnvVarEntry[] {
+  if (!Array.isArray(raw)) {
+    throw new HttpError(400, "Environment variables must be provided as an array.");
+  }
+
+  const deduped = new Map<string, string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") {
+      throw new HttpError(400, "Each environment variable must be an object with key and value.");
+    }
+    const entry = item as Record<string, unknown>;
+    const key = String(entry.key ?? "").trim();
+    const value = String(entry.value ?? "");
+
+    if (!key && !value) continue;
+
+    if (!key || key.length > 256 || !ENV_KEY_PATTERN.test(key)) {
+      throw new HttpError(
+        400,
+        `Invalid environment variable key "${key || "(empty)"}". Use letters, digits, and underscores starting with a letter or underscore.`,
+      );
+    }
+    if (/[\r\n]/.test(value)) {
+      throw new HttpError(
+        400,
+        `Environment variable "${key}" cannot contain newline characters.`,
+      );
+    }
+
+    deduped.set(key, value);
+  }
+
+  return Array.from(deduped.entries()).map(([key, value]) => ({ key, value }));
+}
+
+function getProjectEnvVars(projectId: number): EnvVarEntry[] {
+  return db
+    .prepare("SELECT key, value FROM project_env_vars WHERE project_id = ? ORDER BY id ASC")
+    .all(projectId) as EnvVarEntry[];
+}
+
+function envEntriesToRecord(vars: EnvVarEntry[]): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const { key, value } of vars) {
+    env[key] = value;
+  }
+  return env;
+}
+
+function projectEnvFilePath(projectId: number): string {
+  return path.join(ENVS_DIR, `project-${projectId}.env`);
+}
+
+function formatDockerEnvFile(vars: EnvVarEntry[]): string {
+  if (vars.length === 0) return "";
+  return `${vars.map(({ key, value }) => `${key}=${value.replace(/[\r\n]/g, "")}`).join("\n")}\n`;
+}
+
+function formatDotEnvLocal(vars: EnvVarEntry[]): string {
+  if (vars.length === 0) return "";
+  const lines = vars.map(({ key, value }) => {
+    const clean = value.replace(/[\r\n]/g, "");
+    if (clean === "" || /[\s#"'$]/.test(clean)) {
+      const escaped = clean
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\$/g, "\\$");
+      return `${key}="${escaped}"`;
+    }
+    return `${key}=${clean}`;
+  });
+  return `${lines.join("\n")}\n`;
+}
+
+async function writeProjectRuntimeEnvFile(projectId: number, vars: EnvVarEntry[]): Promise<string> {
+  const filePath = projectEnvFilePath(projectId);
+  await fsp.mkdir(ENVS_DIR, { recursive: true });
+  await fsp.writeFile(filePath, formatDockerEnvFile(vars), { encoding: "utf8", mode: 0o600 });
+  await fsp.chmod(filePath, 0o600).catch(() => undefined);
+  return filePath;
+}
+
+async function replaceProjectEnvVars(
+  projectId: number,
+  vars: EnvVarEntry[],
+): Promise<EnvVarEntry[]> {
+  const stamp = nowIso();
+  const saveTx = db.transaction((entries: EnvVarEntry[]) => {
+    db.prepare("DELETE FROM project_env_vars WHERE project_id = ?").run(projectId);
+    const insert = db.prepare(
+      `INSERT INTO project_env_vars (project_id, key, value, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
+    for (const entry of entries) {
+      insert.run(projectId, entry.key, entry.value, stamp, stamp);
+    }
+  });
+
+  saveTx(vars);
+  await writeProjectRuntimeEnvFile(projectId, vars);
+  return getProjectEnvVars(projectId);
+}
+
+function buildRedactionList(values: string[]): string[] {
+  return Array.from(
+    new Set(
+      values
+        .map((v) => v.trim())
+        .filter((v) => v.length >= 6 && !NON_SECRET_LITERALS.has(v.toLowerCase())),
+    ),
+  ).sort((a, b) => b.length - a.length);
+}
+
+function redactSecrets(text: string, secretValues: string[]): string {
+  let result = text;
+  for (const secret of secretValues) {
+    if (result.includes(secret)) {
+      result = result.split(secret).join("[REDACTED]");
+    }
+  }
+  return result;
+}
+
+function dockerCliEnv(): NodeJS.ProcessEnv {
+  if (
+    !process.env.DOCKER_HOST &&
+    DOCKER_SOCKET &&
+    DOCKER_SOCKET !== "/var/run/docker.sock" &&
+    !DOCKER_SOCKET.startsWith("//./pipe/")
+  ) {
+    return { ...process.env, DOCKER_HOST: `unix://${DOCKER_SOCKET}` };
+  }
+  return process.env;
+}
+
+function runDockerCliCapture(args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("docker", args, {
+      env: dockerCliEnv(),
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      stdout += chunk.toString();
+    });
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderr += chunk.toString();
+    });
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      reject(
+        new Error(
+          error.code === "ENOENT"
+            ? 'Command not found: "docker". Install Docker on the server and try again.'
+            : `Failed to run docker: ${error.message}`,
+        ),
+      );
+    });
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve(stdout.trim());
+      } else {
+        reject(new Error(stderr.trim() || `docker run exited with code ${code ?? "unknown"}.`));
+      }
+    });
+  });
+}
+
 async function startProjectContainer(options: {
   project: ProjectRecord;
   deploymentId: number;
@@ -934,27 +1129,38 @@ async function startProjectContainer(options: {
     .toString(36)
     .slice(-5)}`;
 
-  const container = await docker.createContainer({
-    Image: image,
-    name: containerName,
-    Labels: {
-      "devportal.managed": "true",
-      "devportal.project": String(project.id),
-      "devportal.deployment": String(deploymentId),
-      "devportal.project-name": project.name,
-    },
-    Env: [`PORT=${containerPort}`, "NODE_ENV=production"],
-    ExposedPorts: { [`${containerPort}/tcp`]: {} },
-    HostConfig: {
-      PortBindings: {
-        [`${containerPort}/tcp`]: [{ HostIp: "0.0.0.0", HostPort: String(hostPort) }],
-      },
-      RestartPolicy: { Name: "unless-stopped" },
-    },
-  });
+  const envVars = getProjectEnvVars(project.id);
+  const envFilePath = await writeProjectRuntimeEnvFile(project.id, envVars);
+
+  const containerId = await runDockerCliCapture([
+    "run",
+    "-d",
+    "--name",
+    containerName,
+    "--restart",
+    "unless-stopped",
+    "--label",
+    "devportal.managed=true",
+    "--label",
+    `devportal.project=${project.id}`,
+    "--label",
+    `devportal.deployment=${deploymentId}`,
+    "--label",
+    `devportal.project-name=${project.name}`,
+    "-p",
+    `0.0.0.0:${hostPort}:${containerPort}`,
+    "-e",
+    "NODE_ENV=production",
+    "--env-file",
+    envFilePath,
+    "-e",
+    `PORT=${containerPort}`,
+    image,
+  ]);
+
+  const container = docker.getContainer(containerId || containerName);
 
   try {
-    await container.start();
     await new Promise((resolve) => setTimeout(resolve, 1_200));
     const info = await container.inspect();
     if (!info.State.Running) {
@@ -962,6 +1168,7 @@ async function startProjectContainer(options: {
         `Container exited immediately with code ${info.State.ExitCode}. Make sure the app listens on 0.0.0.0:${containerPort} inside the container.`,
       );
     }
+    return info.Id || containerId;
   } catch (error) {
     try {
       await container.remove({ force: true });
@@ -970,16 +1177,18 @@ async function startProjectContainer(options: {
     }
     throw error;
   }
-
-  return container.id;
 }
 
 // Pipeline logging / command execution
 
-function createDeploymentLogger(deployment: DeploymentRecord): DeploymentLogger {
+function createDeploymentLogger(
+  deployment: DeploymentRecord,
+  rawSecretValues: string[] = [],
+): DeploymentLogger {
   const logPath = path.resolve(DATA_DIR, deployment.logFile);
   const logDir = path.dirname(logPath);
   fs.mkdirSync(logDir, { recursive: true });
+  const secrets = buildRedactionList(rawSecretValues);
 
   const stream = fs.createWriteStream(logPath, { flags: "a" });
   stream.on("error", (error) => {
@@ -989,9 +1198,12 @@ function createDeploymentLogger(deployment: DeploymentRecord): DeploymentLogger 
   let closed = false;
 
   const log: LogFn = (level, message) => {
-    const clean = stripAnsi(String(message))
-      .replace(/\r\n|\n|\r/g, " ")
-      .trimEnd();
+    const clean = redactSecrets(
+      stripAnsi(String(message))
+        .replace(/\r\n|\n|\r/g, " ")
+        .trimEnd(),
+      secrets,
+    );
     if (!clean.trim()) return;
 
     const stamp = new Date().toISOString().slice(11, 19);
@@ -1172,7 +1384,12 @@ async function executeDeployment(deploymentId: number): Promise<void> {
     return;
   }
 
-  const logger = createDeploymentLogger(deployment);
+  const projectEnvVars = getProjectEnvVars(project.id);
+  const secretValues = buildRedactionList(projectEnvVars.map((entry) => entry.value));
+  const logger = createDeploymentLogger(
+    deployment,
+    projectEnvVars.map((entry) => entry.value),
+  );
   const log = logger.log;
   let workspace: string | null = null;
 
@@ -1257,6 +1474,7 @@ async function executeDeployment(deploymentId: number): Promise<void> {
       await runStreamingCommand(project.testCommand, [], {
         cwd: workspace,
         log,
+        env: envEntriesToRecord(projectEnvVars),
         shell: true,
       });
       log("success", "Tests passed.");
@@ -1265,11 +1483,24 @@ async function executeDeployment(deploymentId: number): Promise<void> {
     }
 
     log("info", "==> [4/7] Building Docker image");
+    if (projectEnvVars.length > 0) {
+      const buildEnvPath = path.join(workspace, ".env.local");
+      await fsp.writeFile(buildEnvPath, formatDotEnvLocal(projectEnvVars), {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      await fsp.chmod(buildEnvPath, 0o600).catch(() => undefined);
+      log(
+        "info",
+        `Prepared ${projectEnvVars.length} environment variable(s) in .env.local for build.`,
+      );
+    }
     const image = deployment.image || `${project.imageBase}:v${deploymentId}`;
     log("info", `docker build -t ${image} .`);
     await runStreamingCommand("docker", ["build", "-t", image, "."], {
       cwd: workspace,
       log,
+      env: dockerCliEnv(),
     });
 
     try {
@@ -1338,7 +1569,7 @@ async function executeDeployment(deploymentId: number): Promise<void> {
     io.emit("containers:changed");
     broadcastDeployment(deploymentId);
   } catch (error) {
-    const message = errorMessage(error);
+    const message = redactSecrets(errorMessage(error), secretValues);
     log("error", `Pipeline failed: ${message}`);
 
     db.prepare(
@@ -1424,6 +1655,9 @@ app.post(
       throw new HttpError(400, "Container port must be an integer between 1 and 65535.");
     }
 
+    const envVars =
+      body.envVars !== undefined ? validateAndNormalizeEnvVars(body.envVars) : [];
+
     const existing = db
       .prepare("SELECT id FROM projects WHERE name = ? COLLATE NOCASE")
       .get(name);
@@ -1461,6 +1695,10 @@ app.post(
     const project = getProject(Number(result.lastInsertRowid));
     if (!project) throw new HttpError(500, "Project was created but could not be loaded.");
 
+    if (envVars.length > 0) {
+      await replaceProjectEnvVars(project.id, envVars);
+    }
+
     res.status(201).json(project);
   }),
 );
@@ -1487,6 +1725,12 @@ app.delete(
 
     db.prepare("DELETE FROM projects WHERE id = ?").run(id);
 
+    await fsp
+      .rm(projectEnvFilePath(id), { force: true })
+      .catch((error: unknown) =>
+        console.warn(`[project:${id}] env file cleanup failed:`, errorMessage(error)),
+      );
+
     // Deployment rows cascade; clean the matching log files and workspaces too.
     for (const artifact of artifacts) {
       if (artifact.log_file) {
@@ -1505,6 +1749,27 @@ app.delete(
 
     io.emit("containers:changed");
     res.json({ ok: true, message: `${project.name} deleted.` });
+  }),
+);
+
+app.get(
+  "/api/projects/:id/env",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    getProjectOrThrow(id);
+    res.json({ projectId: id, vars: getProjectEnvVars(id) });
+  }),
+);
+
+app.put(
+  "/api/projects/:id/env",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    getProjectOrThrow(id);
+    const body = req.body as Record<string, unknown>;
+    const vars = validateAndNormalizeEnvVars(body.vars);
+    const saved = await replaceProjectEnvVars(id, vars);
+    res.json({ projectId: id, vars: saved });
   }),
 );
 

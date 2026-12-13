@@ -4,8 +4,10 @@ import type {
   CreateProjectPayload,
   Deployment,
   DeploymentLogsResponse,
+  EnvVar,
   NotificationItem,
   Project,
+  ProjectEnvResponse,
   ServerStats,
   SettingsResponse,
 } from "./types";
@@ -122,6 +124,14 @@ export const api = {
     }),
 
   getCommits: (id: number) => request<CommitsResponse>(`/api/projects/${id}/commits`),
+
+  getProjectEnv: (id: number) => request<ProjectEnvResponse>(`/api/projects/${id}/env`),
+
+  saveProjectEnv: (id: number, vars: EnvVar[]) =>
+    request<ProjectEnvResponse>(`/api/projects/${id}/env`, {
+      method: "PUT",
+      body: JSON.stringify({ vars }),
+    }),
 
   deployProject: (
     id: number,

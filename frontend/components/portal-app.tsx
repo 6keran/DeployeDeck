@@ -73,6 +73,10 @@ function PortalShell() {
     setLogDeployment(deployment);
   }, []);
 
+  const closeLogs = useCallback(() => {
+    setLogDeployment(null);
+  }, []);
+
   return (
     <div className="min-h-screen bg-canvas text-fg">
       <a
@@ -129,7 +133,7 @@ function PortalShell() {
         </main>
       </div>
 
-      <LogViewerModal deployment={logDeployment} onClose={() => setLogDeployment(null)} />
+      <LogViewerModal deployment={logDeployment} onClose={closeLogs} />
     </div>
   );
 }

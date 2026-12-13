@@ -164,6 +164,16 @@ export interface DeploymentLogEvent {
   timestamp: string;
 }
 
+export interface EnvVar {
+  key: string;
+  value: string;
+}
+
+export interface ProjectEnvResponse {
+  projectId: number;
+  vars: EnvVar[];
+}
+
 export interface CreateProjectPayload {
   name: string;
   repoUrl: string;
@@ -171,4 +181,5 @@ export interface CreateProjectPayload {
   testCommand: string;
   dockerImage: string;
   containerPort: number;
+  envVars?: EnvVar[];
 }

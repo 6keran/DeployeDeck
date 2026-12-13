@@ -15,6 +15,7 @@ import { api } from "@/lib/api";
 import { durationBetween, formatShortDate, shortSha, timeAgo } from "@/lib/format";
 import type { Deployment, Project } from "@/lib/types";
 import StatusBadge from "@/components/status-badge";
+import DockerfileGuide from "@/components/dockerfile-guide";
 import EmptyState from "@/components/empty-state";
 import PageHeader from "@/components/page-header";
 import { useSocket } from "@/components/socket-provider";
@@ -261,6 +262,10 @@ export default function DeploymentsView({
           </button>
         </div>
       ) : null}
+
+      <section className="rounded-lg border border-line bg-panel p-4">
+        <DockerfileGuide />
+      </section>
 
       <section className="overflow-hidden rounded-lg border border-line bg-panel">
         <div className="flex flex-col gap-3 border-b border-line p-3 sm:flex-row sm:items-center sm:justify-between">
