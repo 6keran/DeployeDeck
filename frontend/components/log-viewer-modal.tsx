@@ -1,12 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { motion } from "framer-motion";
 import {
   ArrowDownToLine,
   Check,
   Copy,
   Download,
+  GitBranch,
   Loader2,
   RefreshCw,
   ScrollText,
@@ -26,28 +26,22 @@ interface DisplayLine {
 }
 
 function inferLevel(text: string): LogLevel | undefined {
-  const lower = text.toLowerCase();
-  if (/\b(error|failed|fatal|exception|denied|cannot|❌)\b/i.test(lower)) return "error";
-  if (/\b(success|successful|successfully|passed|✅)\b/i.test(lower)) return "success";
-  if (/\b(warn|warning|deprecated)\b/i.test(lower)) return "warning";
+  if (/\b(error|failed|fatal|exception|denied|cannot)\b/i.test(text)) return "error";
+  if (/\b(success|successful|successfully|passed)\b/i.test(text)) return "success";
+  if (/\b(warn|warning|deprecated)\b/i.test(text)) return "warning";
   return undefined;
 }
 
 function lineColor(line: DisplayLine): string {
   const level = line.level || inferLevel(line.text);
-  const text = line.text;
-
-  if (level === "error") return "text-rose-400";
-  if (level === "success") return "text-emerald-300";
-  if (level === "warning") return "text-amber-300";
-  if (/\b(error|failed|fatal|exception|❌)\b/i.test(text)) return "text-rose-400";
-  if (/\b(success|successfully|tests passed|✅)\b/i.test(text)) return "text-emerald-300";
-  if (/\b(warn|warning|deprecated)\b/i.test(text)) return "text-amber-300";
-  if (/\[(?:docker|pipeline)\]/i.test(text) || /\s(?:==>|\$)\s/.test(text)) {
-    return "text-sky-300";
+  if (level === "error") return "text-[#f8918c]";
+  if (level === "success") return "text-[#c3ec86]";
+  if (level === "warning") return "text-[#f3cc76]";
+  if (/\[(?:docker|pipeline)\]/i.test(line.text) || /\s(?:==>|\$)\s/.test(line.text)) {
+    return "text-[#9dc4f5]";
   }
-  if (level === "stderr") return "text-zinc-500";
-  return "text-zinc-400";
+  if (level === "stderr") return "text-dim";
+  return "text-[#b6b9c3]";
 }
 
 function parseSavedLogs(raw: string): DisplayLine[] {
@@ -90,8 +84,6 @@ export default function LogViewerModal({
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const open = deployment !== null;
-  // Prefer the live copy for the deployment that is currently open. The prop
-  // can be a stale object captured when the modal was opened.
   const shown =
     displayDeployment && deployment && displayDeployment.id === deployment.id
       ? displayDeployment
@@ -170,8 +162,7 @@ export default function LogViewerModal({
       socket?.off("deployment:log", onLog);
       socket?.off("deployment:update", onDeploymentUpdate);
     };
-    // The deployment id is the identity of a log stream. The object itself
-    // changes on every status update, so intentionally exclude it.
+    // The deployment id is the identity of a log stream.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deployment?.id, socket, reloadTick]);
 
@@ -234,23 +225,27 @@ export default function LogViewerModal({
       open={open}
       onClose={onClose}
       labelledBy="deployment-log-title"
-      className="max-w-5xl overflow-hidden rounded-2xl border border-white/10 bg-[#0b0b0e] shadow-panel"
+      className="max-w-6xl overflow-hidden rounded-xl border border-line bg-panel shadow-[0_40px_120px_rgba(0,0,0,0.75)]"
       closeOnBackdrop
     >
-      <div className="flex max-h-[88vh] min-h-[55vh] flex-col">
-        <div className="flex items-center gap-3 border-b border-white/[0.07] bg-white/[0.02] px-4 py-3">
-          <div className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-rose-500/80" />
-            <span className="h-2.5 w-2.5 rounded-full bg-amber-500/80" />
-            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500/80" />
-          </div>
-          <div className="mx-2 h-4 w-px bg-white/10" />
-          <Terminal className="h-4 w-4 text-emerald-400" />
+      <div className="flex max-h-[90vh] min-h-[55vh] flex-col">
+        <div className="flex items-center gap-3 border-b border-line px-4 py-3">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-raised text-muted">
+            <Terminal className="h-4 w-4" strokeWidth={1.8} />
+          </span>
           <div className="min-w-0 flex-1">
-            <h2 id="deployment-log-title" className="truncate text-sm font-semibold text-zinc-100">
-              {shown ? `${shown.projectName} · deploy-${shown.id}.log` : "Build logs"}
-            </h2>
-            <p className="truncate text-[10px] font-mono text-zinc-600">
+            <div className="flex items-center gap-2">
+              <h2
+                id="deployment-log-title"
+                className="truncate text-[13px] font-medium tracking-[-0.01em] text-fg"
+              >
+                {shown ? shown.projectName : "Build logs"}
+              </h2>
+              {shown ? (
+                <span className="font-mono text-[10px] text-dim">#{shown.id}</span>
+              ) : null}
+            </div>
+            <p className="mt-0.5 truncate font-mono text-[10px] text-dim">
               {shown?.image || "deployment output"}
             </p>
           </div>
@@ -258,55 +253,58 @@ export default function LogViewerModal({
           <button
             type="button"
             onClick={onClose}
-            className="icon-button ml-1 h-8 w-8"
+            className="icon-btn ml-1 h-7 w-7 border-transparent bg-transparent"
             aria-label="Close logs"
           >
-            <X className="h-4 w-4" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
         {shown ? (
-          <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.05] px-4 py-2.5">
-            <span className="code-chip">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />#{shown.id}
+          <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2">
+            <span className="chip">
+              <GitBranch className="h-3 w-3" />
+              {shown.branch}
             </span>
-            <span className="code-chip">
-              <GitBranchIcon /> {shown.branch}
+            <span className="chip">
+              <span className="text-dim">commit</span>
+              {shortSha(shown.commitSha)}
             </span>
-            <span className="code-chip">
-              <span className="text-zinc-500">commit</span> {shortSha(shown.commitSha)}
+            <span className="chip">
+              <span className="text-dim">duration</span>
+              {durationBetween(shown.startedAt, shown.finishedAt)}
             </span>
-            {shown.startedAt ? (
-              <span className="hidden font-mono text-[10px] text-zinc-600 sm:inline">
-                {formatDateTime(shown.createdAt)} · {durationBetween(shown.startedAt, shown.finishedAt)}
+            {shown.createdAt ? (
+              <span className="hidden text-[10.5px] text-dim sm:inline">
+                {formatDateTime(shown.createdAt)}
               </span>
             ) : null}
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ml-auto flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setReloadTick((tick) => tick + 1)}
-                className="btn-ghost h-8 px-2 text-[11px]"
+                className="btn-ghost h-7 px-2 text-[11px]"
                 title="Reload saved logs"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-                Reload
+                <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+                <span className="hidden sm:inline">Reload</span>
               </button>
               <button
                 type="button"
                 onClick={downloadLogs}
-                className="btn-ghost h-8 px-2 text-[11px]"
+                className="btn-ghost h-7 px-2 text-[11px]"
                 title="Download log file"
               >
-                <Download className="h-3.5 w-3.5" />
+                <Download className="h-3 w-3" />
                 <span className="hidden sm:inline">Download</span>
               </button>
               <button
                 type="button"
-                onClick={copyLogs}
+                onClick={() => void copyLogs()}
                 disabled={lines.length === 0}
-                className="btn-secondary h-8 px-2.5 text-[11px]"
+                className="btn-secondary h-7 px-2.5 text-[11px]"
               >
-                {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                {copied ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
                 {copied ? "Copied" : "Copy"}
               </button>
             </div>
@@ -314,21 +312,21 @@ export default function LogViewerModal({
         ) : null}
 
         {shown?.error ? (
-          <div className="border-b border-rose-500/20 bg-rose-500/[0.06] px-4 py-2.5">
-            <p className="flex items-start gap-2 text-xs leading-5 text-rose-300">
-              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
-              <span className="break-words">{shown.error}</span>
+          <div className="border-b border-danger/20 bg-danger/[0.06] px-4 py-2">
+            <p className="flex items-start gap-2 text-[11.5px] leading-5 text-danger/90">
+              <span className="shrink-0 font-medium">Pipeline error</span>
+              <span className="break-words text-muted">{shown.error}</span>
             </p>
           </div>
         ) : null}
 
         {loadError ? (
-          <div className="flex items-center gap-2 border-b border-amber-500/20 bg-amber-500/[0.06] px-4 py-2.5">
-            <p className="min-w-0 flex-1 truncate text-[11px] text-amber-300">{loadError}</p>
+          <div className="flex items-center gap-2 border-b border-warn/20 bg-warn/[0.05] px-4 py-2">
+            <p className="min-w-0 flex-1 truncate text-[11px] text-warn">{loadError}</p>
             <button
               type="button"
               onClick={() => setReloadTick((tick) => tick + 1)}
-              className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-amber-300 hover:text-amber-200"
+              className="shrink-0 text-[10.5px] font-medium text-warn hover:text-[#fcd34d]"
             >
               Retry
             </button>
@@ -339,21 +337,20 @@ export default function LogViewerModal({
           <div
             ref={scrollRef}
             onScroll={handleScroll}
-            className="terminal-scroll h-[min(56vh,560px)] overflow-y-auto py-3"
+            className="h-[min(58vh,580px)] overflow-y-auto bg-[#07080a] py-2"
           >
             {loading && lines.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center gap-3 text-zinc-600">
-                <Loader2 className="h-5 w-5 animate-spin text-emerald-500/70" />
-                <p className="font-mono text-[11px]">Loading build output…</p>
+              <div className="flex h-full flex-col items-center justify-center gap-3 text-dim">
+                <Loader2 className="h-5 w-5 animate-spin text-accent" />
+                <p className="text-[11px]">Loading build output…</p>
               </div>
             ) : lines.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-                <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.025] text-zinc-600">
-                  <ScrollText className="h-5 w-5" />
+                <span className="grid h-10 w-10 place-items-center rounded-lg border border-line bg-raised text-dim">
+                  <ScrollText className="h-4 w-4" />
                 </span>
-                <p className="font-mono text-xs text-zinc-500">
-                  {isLive ? "Waiting for pipeline output" : "This deployment has no saved output"}
-                  {isLive ? <span className="ml-1 inline-block h-3 w-1.5 animate-pulse bg-emerald-400/80 align-middle" /> : null}
+                <p className="text-[11.5px] text-muted">
+                  {isLive ? "Waiting for pipeline output…" : "This deployment has no saved output"}
                 </p>
               </div>
             ) : (
@@ -361,9 +358,9 @@ export default function LogViewerModal({
                 {lines.map((line, index) => (
                   <div
                     key={`${index}-${line.text.slice(0, 24)}`}
-                    className="group flex gap-3 px-3 hover:bg-white/[0.025] sm:px-4"
+                    className="group flex gap-3 px-3 hover:bg-white/[0.022] sm:px-4"
                   >
-                    <span className="w-8 shrink-0 select-none pt-0.5 text-right font-mono text-[10px] leading-[1.55] text-zinc-700 group-hover:text-zinc-600">
+                    <span className="w-8 shrink-0 select-none pt-0.5 text-right font-mono text-[10px] leading-[1.65] tabular-nums text-[#3c3f48] group-hover:text-dim">
                       {index + 1}
                     </span>
                     <span className={`log-line min-w-0 flex-1 ${lineColor(line)}`}>{line.text}</span>
@@ -374,7 +371,7 @@ export default function LogViewerModal({
                     <button
                       type="button"
                       onClick={scrollToBottom}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/20 bg-[#0b0b0e]/95 px-3 py-1.5 text-[10px] font-medium text-sky-300 shadow-lg backdrop-blur transition hover:border-sky-400/40"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-panel px-2.5 py-1.5 text-[10.5px] font-medium text-fg shadow-lg transition hover:border-accent/40"
                     >
                       <ArrowDownToLine className="h-3 w-3" />
                       Jump to latest
@@ -385,19 +382,17 @@ export default function LogViewerModal({
             )}
           </div>
 
-          <div className="flex items-center justify-between gap-3 border-t border-white/[0.06] bg-white/[0.015] px-4 py-2">
-            <div className="flex items-center gap-3 text-[10px] font-mono text-zinc-600">
-              <span>{lines.length.toLocaleString()} lines</span>
+          <div className="flex items-center justify-between gap-3 border-t border-line bg-panel px-4 py-2">
+            <div className="flex items-center gap-3 text-[10.5px] text-dim">
+              <span className="tabular-nums">{lines.length.toLocaleString()} lines</span>
+              <span className="text-line-strong">·</span>
               {isLive ? (
-                <span className="inline-flex items-center gap-1.5 text-sky-400">
-                  <span className="relative flex h-1.5 w-1.5">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-60" />
-                    <span className="relative h-1.5 w-1.5 rounded-full bg-sky-400" />
-                  </span>
-                  streaming live
+                <span className="inline-flex items-center gap-1.5 text-accent">
+                  <span className="h-1.5 w-1.5 animate-soft-pulse rounded-full bg-accent" />
+                  Streaming
                 </span>
               ) : (
-                <span>stream complete</span>
+                <span>End of output</span>
               )}
             </div>
             <button
@@ -408,41 +403,25 @@ export default function LogViewerModal({
                   window.setTimeout(scrollToBottom, 30);
                 }
               }}
-              className="inline-flex items-center gap-2 text-[10px] font-medium text-zinc-500 transition hover:text-zinc-300"
+              className="inline-flex items-center gap-2 text-[10.5px] font-medium text-muted transition hover:text-fg"
+              aria-pressed={autoScroll}
             >
               <span
-                className={`relative h-3.5 w-6 rounded-full transition ${
-                  autoScroll ? "bg-emerald-500/70" : "bg-zinc-700"
+                className={`relative h-4 w-7 rounded-full border transition ${
+                  autoScroll ? "border-accent/40 bg-accent/25" : "border-line-strong bg-[#15171b]"
                 }`}
               >
-                <motion.span
-                  className="absolute top-0.5 h-2.5 w-2.5 rounded-full bg-zinc-100"
-                  animate={{ left: autoScroll ? 12 : 2 }}
-                  transition={{ type: "spring", stiffness: 450, damping: 30 }}
+                <span
+                  className={`absolute top-[3px] h-2 w-2 rounded-full transition-[left] duration-150 ${
+                    autoScroll ? "left-[15px] bg-accent" : "left-[3px] bg-dim"
+                  }`}
                 />
               </span>
-              Auto-scroll {autoScroll ? "on" : "off"}
+              Auto-scroll
             </button>
           </div>
         </div>
       </div>
     </Modal>
-  );
-}
-
-function GitBranchIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" className="h-3 w-3" aria-hidden="true">
-      <path
-        d="M6 3v12a3 3 0 0 0 3 3h6"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-      <circle cx="6" cy="3" r="2" stroke="currentColor" strokeWidth="1.8" />
-      <circle cx="15" cy="18" r="2" stroke="currentColor" strokeWidth="1.8" />
-      <circle cx="6" cy="18" r="2" stroke="currentColor" strokeWidth="1.8" />
-      <path d="M18 9h-6v3" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-    </svg>
   );
 }

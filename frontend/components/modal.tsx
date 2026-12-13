@@ -44,7 +44,7 @@ export function Modal({
       if (!panel) return;
       const autoFocusTarget = panel.querySelector<HTMLElement>("[autofocus]");
       (autoFocusTarget ?? panel).focus();
-    }, 80);
+    }, 40);
 
     return () => {
       document.body.style.overflow = previousOverflow;
@@ -58,13 +58,16 @@ export function Modal({
   return createPortal(
     <AnimatePresence>
       {open ? (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6">
-          <motion.div
-            className="absolute inset-0 bg-black/75 backdrop-blur-sm"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
+        <motion.div
+          key="modal"
+          className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.15 }}
+        >
+          <div
+            className="absolute inset-0 bg-black/70 backdrop-blur-[3px]"
             onClick={closeOnBackdrop ? onClose : undefined}
             aria-hidden="true"
           />
@@ -75,16 +78,16 @@ export function Modal({
             aria-modal="true"
             aria-labelledby={labelledBy}
             tabIndex={-1}
-            initial={{ opacity: 0, y: 18, scale: 0.975 }}
+            initial={{ opacity: 0, y: 8, scale: 0.992 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 12, scale: 0.98 }}
-            transition={{ type: "spring", stiffness: 380, damping: 32 }}
+            exit={{ opacity: 0, y: 4, scale: 0.994 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             className={`relative z-10 max-h-[92vh] w-full outline-none ${className}`}
             onClick={(event) => event.stopPropagation()}
           >
             {children}
           </motion.div>
-        </div>
+        </motion.div>
       ) : null}
     </AnimatePresence>,
     document.body,

@@ -17,9 +17,12 @@ export function formatShortDate(value: string | null | undefined): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
 
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+
   return new Intl.DateTimeFormat(undefined, {
     month: "short",
     day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
     hour: "2-digit",
     minute: "2-digit",
   }).format(date);
@@ -101,16 +104,7 @@ export function shortSha(sha: string | null | undefined, length = 7): string {
   return sha.slice(0, length);
 }
 
-export function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
 export function titleCase(value: string): string {
   if (!value) return "";
   return value.charAt(0).toUpperCase() + value.slice(1);
-}
-
-export function truncate(value: string | null | undefined, max = 80): string {
-  if (!value) return "";
-  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }

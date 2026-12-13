@@ -1,9 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import {
-  Activity,
   Boxes,
   Container as ContainerIcon,
   ExternalLink,
@@ -12,43 +10,45 @@ import {
   RefreshCw,
   RotateCw,
   Square,
+  Terminal,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
 import { api, deployedAppUrl } from "@/lib/api";
 import { formatShortDate } from "@/lib/format";
 import type { ContainerInfo, ContainersResponse } from "@/lib/types";
-import { AnimatedNumber } from "@/components/animated-number";
 import EmptyState from "@/components/empty-state";
+import PageHeader from "@/components/page-header";
 import StatusBadge from "@/components/status-badge";
 import { useSocket } from "@/components/socket-provider";
 import { useToast } from "@/components/toast-provider";
 
 type ContainerAction = "start" | "stop" | "restart";
 
-function SummaryTile({
+function SummaryCell({
   label,
   value,
-  accent,
   loading,
+  accent = false,
 }: {
   label: string;
   value: number;
-  accent: string;
   loading: boolean;
+  accent?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3">
-      <div className="flex items-center justify-between">
-        <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-600">
-          {label}
-        </p>
-        <span className={`h-1.5 w-1.5 rounded-full ${accent}`} />
-      </div>
+    <div className="bg-panel px-4 py-3.5">
+      <p className="text-[10.5px] text-muted">{label}</p>
       {loading ? (
-        <div className="skeleton mt-2 h-6 w-8" />
+        <div className="skeleton mt-2 h-5 w-8" />
       ) : (
-        <AnimatedNumber value={value} className="mt-1 block text-xl font-semibold tabular-nums text-zinc-100" />
+        <p
+          className={`mt-1.5 font-mono text-[20px] font-medium leading-none tabular-nums ${
+            accent ? "text-accent" : "text-fg"
+          }`}
+        >
+          {value.toLocaleString()}
+        </p>
       )}
     </div>
   );
@@ -163,117 +163,238 @@ export default function ContainersView() {
   const running = containers.filter((container) => container.state === "running").length;
   const stopped = containers.length - running;
   const managed = containers.filter((container) => container.managed).length;
+  const dockerAvailable = data?.dockerAvailable ?? null;
   const dockerError = data?.dockerAvailable === false ? data.error : null;
 
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <p className="muted-label">Docker engine</p>
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-[0.1em] ${
-                data?.dockerAvailable
-                  ? "border-emerald-500/20 bg-emerald-500/[0.07] text-emerald-300"
-                  : "border-rose-500/20 bg-rose-500/[0.07] text-rose-300"
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  data?.dockerAvailable ? "bg-emerald-400" : "bg-rose-400"
-                }`}
-              />
-              {data?.dockerAvailable ? "connected" : loading ? "checking" : "unavailable"}
-            </span>
-          </div>
-          <p className="mt-1 max-w-2xl text-xs leading-5 text-zinc-500">
-            Every container on this host, including ones created outside DeployDeck. Actions call
-            the Docker API over the mounted socket.
-          </p>
-        </div>
+  const renderPorts = (container: ContainerInfo) => {
+    const appUrl = deployedAppUrl(
+      container.ports.find((port) => port.hostPort)?.hostPort ?? null,
+    );
 
-        <div className="flex shrink-0 items-center gap-2">
+    return (
+      <>
+        <div className="flex flex-wrap gap-1">
+          {container.ports.length === 0 ? (
+            <span className="text-[10px] text-dim">none</span>
+          ) : (
+            container.ports.map((port, portIndex) => (
+              <span
+                key={`${port.containerPort}-${port.type}-${portIndex}`}
+                className="inline-flex items-center gap-1 rounded border border-line bg-white/[0.025] px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-muted"
+              >
+                {port.hostPort ? (
+                  <>
+                    <span className="text-accent">{port.hostPort}</span>
+                    <span className="text-dim">→</span>
+                  </>
+                ) : null}
+                {port.containerPort}/{port.type}
+              </span>
+            ))
+          )}
+        </div>
+        {appUrl ? (
+          <a
+            href={appUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-1.5 inline-flex items-center gap-1 text-[10px] text-accent transition hover:text-[#c2f56f]"
+          >
+            open
+            <ExternalLink className="h-2.5 w-2.5" />
+          </a>
+        ) : null}
+      </>
+    );
+  };
+
+  const renderActions = (container: ContainerInfo) => {
+    const isRunning = container.state === "running";
+    const busyPrefix = `${container.id}:`;
+    const busy = Boolean(actionKey?.startsWith(busyPrefix));
+
+    return confirmDelete === container.id ? (
+      <div className="flex items-center gap-1 rounded-md border border-danger/20 bg-danger/[0.06] p-1">
+        <button
+          type="button"
+          onClick={() => void removeContainer(container)}
+          disabled={Boolean(actionKey)}
+          className="rounded px-2 py-0.5 text-[10px] font-medium text-danger transition hover:bg-danger/10 disabled:opacity-50"
+        >
+          {actionKey === `${container.id}:delete` ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            "Confirm delete"
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setConfirmDelete(null)}
+          className="rounded px-1.5 py-0.5 text-[10px] text-dim transition hover:bg-white/[0.05] hover:text-fg"
+        >
+          Cancel
+        </button>
+      </div>
+    ) : (
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => void runAction(container, "start")}
+          disabled={busy || isRunning}
+          className="icon-btn h-7 w-7"
+          title="Start container"
+        >
+          {actionKey === `${container.id}:start` ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <Play className="h-3 w-3" />
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => void runAction(container, "stop")}
+          disabled={busy || !isRunning}
+          className="icon-btn h-7 w-7"
+          title="Stop container"
+        >
+          {actionKey === `${container.id}:stop` ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <Square className="h-3 w-3" />
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => void runAction(container, "restart")}
+          disabled={busy || !isRunning}
+          className="icon-btn h-7 w-7"
+          title="Restart container"
+        >
+          {actionKey === `${container.id}:restart` ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <RotateCw className="h-3 w-3" />
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setConfirmDelete(container.id)}
+          disabled={busy}
+          className="icon-btn h-7 w-7 hover:border-danger/30 hover:text-danger"
+          title="Delete container"
+        >
+          <Trash2 className="h-3 w-3" />
+        </button>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Containers"
+        description="Docker workloads running on this host, with direct controls."
+        meta={
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[10.5px] ${
+              dockerAvailable
+                ? "border-accent/15 bg-accent/[0.05] text-accent"
+                : dockerAvailable === false
+                  ? "border-warn/20 bg-warn/[0.06] text-warn"
+                  : "border-line bg-panel text-dim"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                dockerAvailable
+                  ? "bg-accent"
+                  : dockerAvailable === false
+                    ? "bg-warn"
+                    : "bg-dim"
+              }`}
+            />
+            {dockerAvailable === null
+              ? "Checking Docker"
+              : dockerAvailable
+                ? "Docker connected"
+                : "Docker unavailable"}
+          </span>
+        }
+        actions={
           <button
             type="button"
             onClick={() => void loadContainers(true)}
             disabled={refreshing}
-            className="btn-secondary h-9 px-3 text-xs"
+            className="btn-secondary"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
             Refresh
           </button>
-        </div>
-      </div>
+        }
+      />
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <SummaryTile label="Running" value={running} accent="bg-emerald-400" loading={loading} />
-        <SummaryTile label="Stopped" value={stopped} accent="bg-zinc-500" loading={loading} />
-        <SummaryTile label="Portal managed" value={managed} accent="bg-sky-400" loading={loading} />
-        <SummaryTile label="Total containers" value={containers.length} accent="bg-violet-400" loading={loading} />
-      </div>
+      <section className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-4">
+        <SummaryCell label="Running" value={running} loading={loading} accent={running > 0} />
+        <SummaryCell label="Stopped" value={stopped} loading={loading} />
+        <SummaryCell label="Managed" value={managed} loading={loading} />
+        <SummaryCell label="Total" value={containers.length} loading={loading} />
+      </section>
 
-      <AnimatePresence initial={false}>
-        {fetchError ? (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            className="overflow-hidden"
+      {fetchError ? (
+        <div className="flex items-center gap-2 rounded-lg border border-danger/20 bg-danger/[0.05] px-4 py-2.5">
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-danger" />
+          <p className="min-w-0 flex-1 text-[11.5px] text-danger/90">{fetchError}</p>
+          <button
+            type="button"
+            onClick={() => void loadContainers(true)}
+            className="shrink-0 text-[10.5px] font-medium text-danger hover:text-[#fca5a5]"
           >
-            <div className="flex items-center gap-2 rounded-xl border border-rose-500/20 bg-rose-500/[0.05] px-4 py-3">
-              <TriangleAlert className="h-4 w-4 shrink-0 text-rose-400" />
-              <p className="min-w-0 flex-1 text-xs text-rose-300">{fetchError}</p>
-              <button
-                type="button"
-                onClick={() => void loadContainers(true)}
-                className="text-[10px] font-semibold uppercase tracking-wide text-rose-300 hover:text-rose-200"
-              >
-                Retry
-              </button>
-            </div>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
-
-      {dockerError ? (
-        <div className="rounded-xl border border-amber-500/20 bg-amber-500/[0.045] p-4">
-          <div className="flex items-start gap-3">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-500/20 bg-amber-500/10 text-amber-400">
-              <TriangleAlert className="h-4 w-4" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold text-amber-200">Docker daemon is unreachable</p>
-              <p className="mt-1 break-words text-xs leading-5 text-zinc-500">{dockerError}</p>
-              <div className="mt-3 rounded-lg border border-white/[0.07] bg-black/30 px-3 py-2 font-mono text-[10px] leading-5 text-zinc-400">
-                <p className="text-zinc-600"># verify the daemon and socket permissions</p>
-                <p>sudo systemctl start docker</p>
-                <p>sudo usermod -aG docker $USER</p>
-                <p className="text-zinc-600"># then sign out / in and restart the backend</p>
-              </div>
-            </div>
-          </div>
+            Retry
+          </button>
         </div>
       ) : null}
 
-      <div className="surface-elevated overflow-hidden">
-        <div className="panel-heading">
-          <div>
-            <p className="muted-label">Container inventory</p>
-            <h2 className="mt-1 text-sm font-semibold text-zinc-100">
-              {loading ? "Loading…" : `${containers.length} container${containers.length === 1 ? "" : "s"}`}
-            </h2>
+      {dockerError ? (
+        <section className="rounded-lg border border-warn/20 bg-warn/[0.035] p-4">
+          <div className="flex items-start gap-3">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-md border border-warn/20 bg-warn/[0.08] text-warn">
+              <Terminal className="h-4 w-4" strokeWidth={1.8} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[12px] font-medium text-fg">Docker daemon is unreachable</p>
+              <p className="mt-1 break-words font-mono text-[10.5px] leading-5 text-muted">
+                {dockerError}
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <code className="rounded-md border border-line bg-canvas px-2 py-1 font-mono text-[10px] text-muted">
+                  sudo systemctl start docker
+                </code>
+                <code className="rounded-md border border-line bg-canvas px-2 py-1 font-mono text-[10px] text-muted">
+                  sudo usermod -aG docker $USER
+                </code>
+              </div>
+            </div>
           </div>
-          <div className="flex items-center gap-2 text-[10px] text-zinc-600">
-            <Activity className="h-3 w-3 text-emerald-500/60" />
-            auto-refresh 15s
+        </section>
+      ) : null}
+
+      <section className="overflow-hidden rounded-lg border border-line bg-panel">
+        <div className="panel-header">
+          <div className="flex items-center gap-2">
+            <Boxes className="h-3.5 w-3.5 text-dim" />
+            <h2 className="panel-title">All containers</h2>
+            <span className="font-mono text-[10px] text-dim">
+              {loading ? "…" : containers.length}
+            </span>
           </div>
+          <span className="text-[10px] text-dim">polling every 15s</span>
         </div>
 
         {loading ? (
-          <div className="space-y-3 p-5">
+          <div className="space-y-4 p-4">
             {[0, 1, 2, 3].map((row) => (
               <div key={row} className="flex items-center gap-4">
-                <div className="skeleton h-8 w-8 rounded-lg" />
+                <div className="skeleton h-8 w-8" />
                 <div className="flex-1 space-y-2">
                   <div className="skeleton h-3 w-44" />
                   <div className="skeleton h-2.5 w-64 max-w-full" />
@@ -284,228 +405,176 @@ export default function ContainersView() {
             ))}
           </div>
         ) : containers.length === 0 ? (
-          <div className="p-5">
-            <EmptyState
-              icon={ContainerIcon}
-              title="No containers on this host"
-              description="Containers created by DeployDeck and any other Docker workload will appear here. Deploy a project to launch your first container."
-            />
-          </div>
+          dockerAvailable === false ? (
+            <div className="flex items-center gap-2.5 px-4 py-5">
+              <ContainerIcon className="h-4 w-4 shrink-0 text-dim" />
+              <p className="text-[11.5px] text-muted">
+                Container inventory will appear once Docker is reachable.
+              </p>
+            </div>
+          ) : (
+            <div className="p-4">
+              <EmptyState
+                icon={ContainerIcon}
+                title="No containers on this host"
+                description="Deploy a project or start a Docker container to see it listed here."
+              />
+            </div>
+          )
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] border-collapse text-left">
+          <>
+            <div className="divide-y divide-line/60 lg:hidden">
+              {containers.map((container) => {
+                const isRunning = container.state === "running";
+
+                return (
+                  <article key={container.id} className="p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        <span
+                          className={`mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-md border ${
+                            isRunning
+                              ? "border-line bg-raised text-fg"
+                              : "border-line bg-canvas text-dim"
+                          }`}
+                        >
+                          <Boxes className="h-3.5 w-3.5" strokeWidth={1.8} />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="truncate text-[12px] font-medium text-fg">
+                              {container.name}
+                            </p>
+                            {container.managed ? (
+                              <span className="rounded border border-accent/15 bg-accent/[0.06] px-1 py-0.5 font-mono text-[9px] leading-none text-accent">
+                                managed
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="mt-0.5 font-mono text-[10px] text-dim">
+                            {container.shortId}
+                            {container.deploymentId ? ` · deploy #${container.deploymentId}` : ""}
+                          </p>
+                          <p className="mt-0.5 line-clamp-2 break-words text-[10px] text-dim">
+                            {container.status}
+                          </p>
+                        </div>
+                      </div>
+                      <StatusBadge status={container.state} />
+                    </div>
+
+                    <div className="mt-3 rounded-md border border-line/70 bg-white/[0.012] px-2.5 py-2">
+                      <p
+                        className="truncate font-mono text-[10.5px] text-muted"
+                        title={container.image}
+                      >
+                        {container.image}
+                      </p>
+                      <div className="mt-1.5">{renderPorts(container)}</div>
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-between gap-2">
+                      <p className="shrink-0 text-[10px] text-dim">
+                        Created {formatShortDate(container.createdAt)}
+                      </p>
+                      {renderActions(container)}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+
+            <div className="hidden overflow-x-auto lg:block">
+            <table className="w-full min-w-[700px] border-collapse text-left">
               <thead>
-                <tr className="border-b border-white/[0.06] text-[9px] uppercase tracking-[0.16em] text-zinc-600">
-                  <th className="px-5 py-3 font-semibold">Container</th>
-                  <th className="px-3 py-3 font-semibold">Image</th>
-                  <th className="px-3 py-3 font-semibold">State</th>
-                  <th className="px-3 py-3 font-semibold">Ports</th>
-                  <th className="hidden px-3 py-3 font-semibold lg:table-cell">Created</th>
-                  <th className="px-5 py-3 text-right font-semibold">Actions</th>
+                <tr className="border-b border-line bg-white/[0.015]">
+                  <th className="px-4 py-2.5 table-heading font-medium">Container</th>
+                  <th className="px-3 py-2.5 table-heading font-medium">Image</th>
+                  <th className="px-3 py-2.5 table-heading font-medium">State</th>
+                  <th className="px-3 py-2.5 table-heading font-medium">Ports</th>
+                  <th className="hidden px-3 py-2.5 table-heading font-medium lg:table-cell">Created</th>
+                  <th className="px-4 py-2.5 table-heading text-right font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {containers.map((container, index) => {
+                {containers.map((container) => {
                   const isRunning = container.state === "running";
-                  const busyPrefix = `${container.id}:`;
-                  const busy = Boolean(actionKey?.startsWith(busyPrefix));
-                  const appUrl = deployedAppUrl(
-                    container.ports.find((port) => port.hostPort)?.hostPort ?? null,
-                  );
 
                   return (
-                    <motion.tr
+                    <tr
                       key={container.id}
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ delay: Math.min(index * 0.025, 0.2) }}
-                      className="border-b border-white/[0.04] transition hover:bg-white/[0.02] last:border-b-0"
+                      className="border-b border-line/70 transition last:border-b-0 hover:bg-white/[0.018]"
                     >
-                      <td className="px-5 py-3.5">
+                      <td className="px-4 py-3">
                         <div className="flex items-start gap-2.5">
                           <span
-                            className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+                            className={`mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-md border ${
                               isRunning
-                                ? "border-emerald-500/20 bg-emerald-500/[0.07] text-emerald-400"
-                                : "border-white/10 bg-white/[0.025] text-zinc-500"
+                                ? "border-line bg-raised text-fg"
+                                : "border-line bg-canvas text-dim"
                             }`}
                           >
-                            <Boxes className="h-3.5 w-3.5" />
+                            <Boxes className="h-3.5 w-3.5" strokeWidth={1.8} />
                           </span>
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
-                              <p className="max-w-[220px] truncate font-mono text-[11px] text-zinc-200">
+                              <p className="max-w-[220px] truncate text-[12px] font-medium text-fg">
                                 {container.name}
                               </p>
                               {container.managed ? (
-                                <span className="rounded border border-emerald-500/20 bg-emerald-500/[0.07] px-1 py-0.5 text-[8px] font-semibold uppercase tracking-[0.12em] text-emerald-400">
-                                  portal
+                                <span className="rounded border border-accent/15 bg-accent/[0.06] px-1 py-0.5 font-mono text-[9px] leading-none text-accent">
+                                  managed
                                 </span>
                               ) : null}
                             </div>
-                            <p className="mt-0.5 font-mono text-[9px] text-zinc-600">
+                            <p className="mt-0.5 font-mono text-[10px] text-dim">
                               {container.shortId}
                               {container.deploymentId ? ` · deploy #${container.deploymentId}` : ""}
                             </p>
-                            <p className="mt-0.5 max-w-[260px] truncate text-[10px] text-zinc-600">
+                            <p className="mt-0.5 max-w-[260px] truncate text-[10px] text-dim">
                               {container.status}
                             </p>
                           </div>
                         </div>
                       </td>
 
-                      <td className="px-3 py-3.5">
+                      <td className="px-3 py-3">
                         <span
-                          className="block max-w-[220px] truncate font-mono text-[10px] text-zinc-400"
+                          className="block max-w-[220px] truncate font-mono text-[10.5px] text-muted"
                           title={container.image}
                         >
                           {container.image}
                         </span>
                       </td>
 
-                      <td className="px-3 py-3.5">
+                      <td className="px-3 py-3">
                         <StatusBadge status={container.state} />
                       </td>
 
-                      <td className="px-3 py-3.5">
-                        <div className="flex flex-wrap gap-1">
-                          {container.ports.length === 0 ? (
-                            <span className="font-mono text-[10px] text-zinc-600">none</span>
-                          ) : (
-                            container.ports.map((port, portIndex) => (
-                              <span
-                                key={`${port.containerPort}-${port.type}-${portIndex}`}
-                                className="code-chip !px-1.5 !py-0.5 !text-[9px]"
-                              >
-                                {port.hostPort ? (
-                                  <>
-                                    <span className="text-emerald-400">{port.hostPort}</span>
-                                    <span className="text-zinc-700">→</span>
-                                  </>
-                                ) : null}
-                                {port.containerPort}/{port.type}
-                              </span>
-                            ))
-                          )}
-                        </div>
-                        {appUrl ? (
-                          <a
-                            href={appUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="mt-1 inline-flex items-center gap-1 text-[9px] text-emerald-400/80 transition hover:text-emerald-300"
-                          >
-                            open app <ExternalLink className="h-2.5 w-2.5" />
-                          </a>
-                        ) : null}
+                      <td className="px-3 py-3">
+                        {renderPorts(container)}
                       </td>
 
-                      <td className="hidden px-3 py-3.5 lg:table-cell">
-                        <span className="text-[10px] text-zinc-500">
+                      <td className="hidden px-3 py-3 lg:table-cell">
+                        <span className="text-[10.5px] text-dim">
                           {formatShortDate(container.createdAt)}
                         </span>
                       </td>
 
-                      <td className="px-5 py-3.5">
+                      <td className="px-4 py-3">
                         <div className="flex justify-end">
-                          <AnimatePresence initial={false} mode="wait">
-                            {confirmDelete === container.id ? (
-                              <motion.div
-                                key="confirm"
-                                initial={{ opacity: 0, scale: 0.96 }}
-                                animate={{ opacity: 1, scale: 1 }}
-                                exit={{ opacity: 0, scale: 0.96 }}
-                                className="flex items-center gap-1 rounded-lg border border-rose-500/20 bg-rose-500/[0.06] p-1"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => void removeContainer(container)}
-                                  disabled={Boolean(actionKey)}
-                                  className="rounded-md px-2 py-1 text-[10px] font-semibold text-rose-300 transition hover:bg-rose-500/10 disabled:opacity-50"
-                                >
-                                  {actionKey === `${container.id}:delete` ? (
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                  ) : (
-                                    "Force delete"
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDelete(null)}
-                                  className="rounded-md px-1.5 py-1 text-[10px] text-zinc-400 transition hover:bg-white/5"
-                                >
-                                  Cancel
-                                </button>
-                              </motion.div>
-                            ) : (
-                              <motion.div
-                                key="actions"
-                                initial={{ opacity: 0 }}
-                                animate={{ opacity: 1 }}
-                                exit={{ opacity: 0 }}
-                                className="flex items-center gap-1"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => void runAction(container, "start")}
-                                  disabled={busy || isRunning}
-                                  className="icon-button h-7 w-7 hover:border-emerald-500/25 hover:text-emerald-400"
-                                  title="Start container"
-                                >
-                                  {actionKey === `${container.id}:start` ? (
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                  ) : (
-                                    <Play className="h-3 w-3" />
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void runAction(container, "stop")}
-                                  disabled={busy || !isRunning}
-                                  className="icon-button h-7 w-7 hover:border-amber-500/25 hover:text-amber-400"
-                                  title="Stop container"
-                                >
-                                  {actionKey === `${container.id}:stop` ? (
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                  ) : (
-                                    <Square className="h-3 w-3" />
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void runAction(container, "restart")}
-                                  disabled={busy || !isRunning}
-                                  className="icon-button h-7 w-7 hover:border-sky-500/25 hover:text-sky-400"
-                                  title="Restart container"
-                                >
-                                  {actionKey === `${container.id}:restart` ? (
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                  ) : (
-                                    <RotateCw className="h-3 w-3" />
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDelete(container.id)}
-                                  disabled={busy}
-                                  className="icon-button h-7 w-7 hover:border-rose-500/25 hover:text-rose-400"
-                                  title="Delete container"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </motion.div>
-                            )}
-                          </AnimatePresence>
+                          {renderActions(container)}
                         </div>
                       </td>
-                    </motion.tr>
+                    </tr>
                   );
                 })}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         )}
-      </div>
+      </section>
     </div>
   );
 }

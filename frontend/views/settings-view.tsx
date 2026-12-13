@@ -1,10 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import {
   Check,
-  CheckCircle2,
   Clock3,
   Copy,
   Cpu,
@@ -25,17 +23,10 @@ import {
 import { api, getApiBase, getSocketUrl } from "@/lib/api";
 import { formatBytes, formatUptime } from "@/lib/format";
 import type { SettingsResponse } from "@/lib/types";
+import PageHeader from "@/components/page-header";
 import { useToast } from "@/components/toast-provider";
 
-function CopyField({
-  label,
-  value,
-  mono = true,
-}: {
-  label: string;
-  value: string;
-  mono?: boolean;
-}) {
+function CopyField({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
@@ -57,23 +48,18 @@ function CopyField({
 
   return (
     <div>
-      <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-600">
-        {label}
-      </p>
-      <div className="flex items-center gap-2 rounded-lg border border-white/[0.07] bg-black/25 px-3 py-2">
-        <code
-          className={`min-w-0 flex-1 truncate text-[11px] text-zinc-300 ${mono ? "font-mono" : ""}`}
-          title={value}
-        >
+      <p className="mb-1.5 text-[11px] font-medium text-muted">{label}</p>
+      <div className="flex h-9 items-center gap-2 rounded-md border border-line bg-[#0a0b0d] pl-3 pr-1 transition focus-within:border-accent/40">
+        <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted" title={value}>
           {value}
         </code>
         <button
           type="button"
-          onClick={copy}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200"
+          onClick={() => void copy()}
+          className="grid h-7 w-7 shrink-0 place-items-center rounded text-dim transition hover:bg-white/[0.05] hover:text-fg"
           aria-label={`Copy ${label}`}
         >
-          {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+          {copied ? <Check className="h-3.5 w-3.5 text-accent" /> : <Copy className="h-3.5 w-3.5" />}
         </button>
       </div>
     </div>
@@ -83,32 +69,46 @@ function CopyField({
 function StatusRow({
   label,
   detail,
-  configured,
+  ok,
+  optional = false,
+  mono = false,
   icon: Icon,
 }: {
   label: string;
   detail: string;
-  configured: boolean;
+  ok: boolean;
+  optional?: boolean;
+  mono?: boolean;
   icon: typeof ShieldCheck;
 }) {
+  const statusLabel = ok ? "Connected" : optional ? "Not set" : "Unavailable";
+  const pillTone = ok
+    ? "border-accent/20 bg-accent/[0.06] text-accent"
+    : optional
+      ? "border-line bg-white/[0.025] text-muted"
+      : "border-warn/25 bg-warn/[0.07] text-warn";
+  const dot = ok ? "bg-accent" : optional ? "bg-dim" : "bg-warn";
+
   return (
-    <div className="flex items-start justify-between gap-3 border-b border-white/[0.05] py-2.5 last:border-b-0 last:pb-0 first:pt-0">
-      <div className="flex items-start gap-2">
-        <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-600" />
-        <div>
-          <p className="text-[11px] font-medium text-zinc-300">{label}</p>
-          <p className="mt-0.5 text-[10px] leading-4 text-zinc-600">{detail}</p>
+    <div className="flex items-start justify-between gap-3 border-b border-line/60 py-2.5 first:pt-0 last:border-b-0 last:pb-0">
+      <div className="flex min-w-0 items-start gap-2.5">
+        <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-dim" />
+        <div className="min-w-0">
+          <p className="text-[11.5px] font-medium text-fg">{label}</p>
+          <p
+            className={`mt-0.5 break-words leading-4 text-dim ${
+              mono ? "font-mono text-[10px]" : "text-[10.5px]"
+            }`}
+          >
+            {detail}
+          </p>
         </div>
       </div>
       <span
-        className={`mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-[0.1em] ${
-          configured
-            ? "border-emerald-500/20 bg-emerald-500/[0.07] text-emerald-400"
-            : "border-amber-500/20 bg-amber-500/[0.07] text-amber-400"
-        }`}
+        className={`mt-0.5 inline-flex shrink-0 items-center gap-1.5 rounded border px-1.5 py-0.5 text-[9.5px] font-medium leading-none ${pillTone}`}
       >
-        <span className={`h-1 w-1 rounded-full ${configured ? "bg-emerald-400" : "bg-amber-400"}`} />
-        {configured ? "ready" : "optional"}
+        <span className={`h-1 w-1 rounded-full ${dot}`} />
+        {statusLabel}
       </span>
     </div>
   );
@@ -124,17 +124,24 @@ function RuntimeStat({
   icon: typeof Cpu;
 }) {
   return (
-    <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2.5">
-      <div className="flex items-center gap-1.5 text-zinc-600">
+    <div className="min-w-0 rounded-md border border-line bg-[#0a0b0d] px-3 py-2">
+      <div className="flex items-center gap-1.5 text-dim">
         <Icon className="h-3 w-3" />
-        <span className="text-[9px] font-semibold uppercase tracking-[0.14em]">{label}</span>
+        <span className="text-[9.5px] font-medium uppercase tracking-[0.1em]">{label}</span>
       </div>
-      <p className="mt-1 truncate font-mono text-[10px] text-zinc-300" title={value}>
+      <p className="mt-1 truncate font-mono text-[11px] text-muted" title={value}>
         {value}
       </p>
     </div>
   );
 }
+
+const WEBHOOK_STEPS = [
+  "Open the repository on GitHub and go to Settings → Webhooks → Add webhook.",
+  "Paste the payload URL above and set the content type to application/json.",
+  "Select the push event. Pushes to a tracked branch trigger a deployment.",
+  "If GITHUB_WEBHOOK_SECRET is set on the backend, use the same secret on GitHub.",
+];
 
 export default function SettingsView() {
   const { pushToast } = useToast();
@@ -203,196 +210,151 @@ export default function SettingsView() {
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <p className="muted-label">Control plane configuration</p>
-            <span className="rounded-full border border-white/10 bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9px] text-zinc-500">
-              read only
-            </span>
-          </div>
-          <p className="mt-1 max-w-2xl text-xs leading-5 text-zinc-500">
-            Runtime values come from environment variables on the EC2 host. Update{" "}
-            <code className="text-zinc-400">backend/.env</code> and restart the backend to change
-            them.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void loadSettings(true)}
-          disabled={refreshing}
-          className="btn-secondary h-9 shrink-0 px-3 text-xs"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-          Refresh
-        </button>
+    <div className="space-y-6">
+      <PageHeader
+        title="Settings"
+        description="Runtime configuration, integration endpoints and storage paths for this host."
+        actions={
+          <button
+            type="button"
+            onClick={() => void loadSettings(true)}
+            disabled={refreshing}
+            className="btn-secondary"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+        }
+      />
+
+      <div className="flex items-start gap-2.5 rounded-lg border border-line bg-white/[0.015] px-4 py-3">
+        <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-dim" />
+        <p className="text-[11.5px] leading-5 text-muted">
+          Values come from host environment variables. Edit{" "}
+          <code className="font-mono text-[11px] text-fg">backend/.env</code> and restart the
+          backend to apply changes.
+        </p>
       </div>
 
-      <AnimatePresence initial={false}>
-        {error ? (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            className="overflow-hidden"
+      {error ? (
+        <div className="flex items-center gap-2 rounded-lg border border-danger/20 bg-danger/[0.05] px-4 py-2.5">
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-danger" />
+          <p className="min-w-0 flex-1 text-[11.5px] text-danger/90">{error}</p>
+          <button
+            type="button"
+            onClick={() => void loadSettings(true)}
+            className="shrink-0 text-[10.5px] font-medium text-danger hover:text-[#fca5a5]"
           >
-            <div className="flex items-center gap-2 rounded-xl border border-rose-500/20 bg-rose-500/[0.05] px-4 py-3">
-              <TriangleAlert className="h-4 w-4 shrink-0 text-rose-400" />
-              <p className="min-w-0 flex-1 text-xs text-rose-300">{error}</p>
-              <button
-                type="button"
-                onClick={() => void loadSettings(true)}
-                className="text-[10px] font-semibold uppercase tracking-wide text-rose-300 hover:text-rose-200"
-              >
-                Retry
-              </button>
-            </div>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
+            Retry
+          </button>
+        </div>
+      ) : null}
 
       {loading ? (
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
-          <div className="space-y-5 xl:col-span-2">
-            {[0, 1].map((card) => (
-              <div key={card} className="rounded-2xl border border-white/10 bg-zinc-900/30 p-5">
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(310px,0.8fr)]">
+          <div className="space-y-5">
+            {[0, 1, 2].map((card) => (
+              <div key={card} className="panel p-4">
                 <div className="skeleton h-3 w-36" />
                 <div className="mt-4 space-y-3">
-                  <div className="skeleton h-10 w-full" />
-                  <div className="skeleton h-10 w-full" />
-                  <div className="skeleton h-10 w-full" />
+                  <div className="skeleton h-9 w-full" />
+                  <div className="skeleton h-9 w-full" />
+                  <div className="skeleton h-9 w-full" />
                 </div>
               </div>
             ))}
           </div>
-          <div className="rounded-2xl border border-white/10 bg-zinc-900/30 p-5">
-            <div className="skeleton h-3 w-32" />
-            <div className="mt-4 space-y-4">
-              {[0, 1, 2, 3].map((row) => (
-                <div key={row} className="skeleton h-8 w-full" />
-              ))}
-            </div>
+          <div className="space-y-5">
+            {[0, 1].map((card) => (
+              <div key={card} className="panel p-4">
+                <div className="skeleton h-3 w-32" />
+                <div className="mt-4 space-y-4">
+                  {[0, 1, 2, 3].map((row) => (
+                    <div key={row} className="skeleton h-8 w-full" />
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       ) : settings ? (
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
-          <div className="space-y-5 xl:col-span-2">
-            <motion.section
-              initial={{ opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="surface-elevated overflow-hidden"
-            >
-              <div className="panel-heading">
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(310px,0.8fr)]">
+          <div className="space-y-5">
+            <section className="panel overflow-hidden">
+              <div className="panel-header">
                 <div>
-                  <p className="muted-label">Network</p>
-                  <h2 className="mt-1 text-sm font-semibold text-zinc-100">Connection endpoints</h2>
+                  <h2 className="panel-title">Endpoints</h2>
+                  <p className="panel-caption mt-0.5">Addresses used by the portal and integrations</p>
                 </div>
-                <Globe className="h-4 w-4 text-zinc-600" />
+                <Globe className="h-4 w-4 text-dim" strokeWidth={1.8} />
               </div>
-              <div className="space-y-4 p-5">
+              <div className="space-y-3.5 p-4">
                 <CopyField label="Backend API" value={apiBase} />
                 <CopyField label="Socket.IO endpoint" value={socketUrl} />
-                <CopyField label="GitHub webhook payload URL" value={webhookUrl} />
-                <p className="text-[10px] leading-5 text-zinc-600">
-                  The frontend resolves the backend from <code className="text-zinc-500">window.location.hostname</code>.
-                  Set <code className="text-zinc-500">NEXT_PUBLIC_API_URL</code> before building to
-                  override it behind a reverse proxy.
+                <CopyField label="GitHub webhook URL" value={webhookUrl} />
+                <p className="text-[10.5px] leading-5 text-dim">
+                  Resolved at runtime from{" "}
+                  <code className="font-mono text-muted">window.location.hostname</code> unless{" "}
+                  <code className="font-mono text-muted">NEXT_PUBLIC_API_URL</code> is set at build
+                  time.
                 </p>
               </div>
-            </motion.section>
+            </section>
 
-            <motion.section
-              initial={{ opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.05 }}
-              className="surface-elevated overflow-hidden"
-            >
-              <div className="panel-heading">
+            <section className="panel overflow-hidden">
+              <div className="panel-header">
                 <div>
-                  <p className="muted-label">Automation</p>
-                  <h2 className="mt-1 text-sm font-semibold text-zinc-100">GitHub push webhook</h2>
+                  <h2 className="panel-title">GitHub webhook</h2>
+                  <p className="panel-caption mt-0.5">Trigger deployments on push</p>
                 </div>
-                <Webhook className="h-4 w-4 text-zinc-600" />
+                <Webhook className="h-4 w-4 text-dim" strokeWidth={1.8} />
               </div>
-              <div className="space-y-4 p-5">
+              <div className="p-4">
                 <ol className="space-y-3">
-                  {[
-                    "Open the GitHub repository → Settings → Webhooks → Add webhook.",
-                    `Set the Payload URL to ${webhookUrl}.`,
-                    "Choose Content type: application/json and select the push event.",
-                    "If GITHUB_WEBHOOK_SECRET is configured, paste the same secret in GitHub.",
-                    "Deployments trigger automatically when the tracked branch receives a push.",
-                  ].map((step, index) => (
+                  {WEBHOOK_STEPS.map((step, index) => (
                     <li key={step} className="flex gap-3">
-                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/[0.03] font-mono text-[9px] text-zinc-500">
+                      <span className="mt-px grid h-5 w-5 shrink-0 place-items-center rounded border border-line bg-white/[0.025] font-mono text-[10px] text-muted">
                         {index + 1}
                       </span>
-                      <p className="text-[11px] leading-5 text-zinc-500">{step}</p>
+                      <p className="text-[11.5px] leading-5 text-muted">{step}</p>
                     </li>
                   ))}
                 </ol>
-                <div className="rounded-lg border border-white/[0.07] bg-black/30 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[9px] font-semibold uppercase tracking-[0.16em] text-zinc-600">
-                      backend/.env
-                    </p>
-                    <span className="font-mono text-[9px] text-zinc-700">optional</span>
-                  </div>
-                  <pre className="mt-2 overflow-x-auto font-mono text-[10px] leading-5 text-zinc-400">
-{`GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxx
-GITHUB_WEBHOOK_SECRET=change-me
-PORT_RANGE_START=8001
-PORT_RANGE_END=8010`}
-                  </pre>
-                </div>
               </div>
-            </motion.section>
+            </section>
 
-            <motion.section
-              initial={{ opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.1 }}
-              className="surface-elevated overflow-hidden"
-            >
-              <div className="panel-heading">
+            <section className="panel overflow-hidden">
+              <div className="panel-header">
                 <div>
-                  <p className="muted-label">Persistence</p>
-                  <h2 className="mt-1 text-sm font-semibold text-zinc-100">Storage locations</h2>
+                  <h2 className="panel-title">Storage</h2>
+                  <p className="panel-caption mt-0.5">Files written by the backend</p>
                 </div>
-                <Database className="h-4 w-4 text-zinc-600" />
+                <Database className="h-4 w-4 text-dim" strokeWidth={1.8} />
               </div>
-              <div className="grid gap-3 p-5 sm:grid-cols-2">
+              <div className="grid gap-3.5 p-4 sm:grid-cols-2">
                 <CopyField label="SQLite database" value={settings.config.databasePath} />
                 <CopyField label="Build logs" value={settings.config.logsDir} />
                 <CopyField label="Clone workspaces" value={settings.config.workspacesDir} />
                 <CopyField label="Data root" value={settings.config.dataDir} />
               </div>
-            </motion.section>
+            </section>
           </div>
 
           <div className="space-y-5">
-            <motion.section
-              initial={{ opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="surface-elevated overflow-hidden"
-            >
-              <div className="panel-heading">
-                <div>
-                  <p className="muted-label">Integrations</p>
-                  <h2 className="mt-1 text-sm font-semibold text-zinc-100">Service status</h2>
-                </div>
-                <ShieldCheck className="h-4 w-4 text-zinc-600" />
+            <section className="panel overflow-hidden">
+              <div className="panel-header">
+                <h2 className="panel-title">Services</h2>
+                <ShieldCheck className="h-4 w-4 text-dim" strokeWidth={1.8} />
               </div>
-              <div className="p-5">
+              <div className="p-4">
                 <StatusRow
-                  label="Docker engine"
+                  label="Docker Engine"
                   detail={
                     settings.docker.available
                       ? `Connected${settings.docker.version ? ` · v${settings.docker.version}` : ""}`
                       : settings.docker.error || "Daemon unreachable"
                   }
-                  configured={settings.docker.available}
+                  ok={settings.docker.available}
                   icon={Server}
                 />
                 <StatusRow
@@ -400,9 +362,10 @@ PORT_RANGE_END=8010`}
                   detail={
                     settings.config.githubTokenConfigured
                       ? "Authenticated rate limit active"
-                      : "Public API · 60 requests/hour"
+                      : "Public API · 60 requests per hour"
                   }
-                  configured={settings.config.githubTokenConfigured}
+                  ok={settings.config.githubTokenConfigured}
+                  optional
                   icon={KeyRound}
                 />
                 <StatusRow
@@ -412,37 +375,31 @@ PORT_RANGE_END=8010`}
                       ? "HMAC SHA-256 verification enabled"
                       : "Verification disabled · secret is optional"
                   }
-                  configured={settings.config.webhookSecretConfigured}
+                  ok={settings.config.webhookSecretConfigured}
+                  optional
                   icon={Webhook}
                 />
                 <StatusRow
                   label="Docker socket"
                   detail={settings.docker.socket}
-                  configured={settings.docker.available}
+                  ok={settings.docker.available}
+                  mono
                   icon={Terminal}
                 />
               </div>
-            </motion.section>
+            </section>
 
-            <motion.section
-              initial={{ opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.05 }}
-              className="surface-elevated overflow-hidden"
-            >
-              <div className="panel-heading">
-                <div>
-                  <p className="muted-label">Host</p>
-                  <h2 className="mt-1 text-sm font-semibold text-zinc-100">Runtime</h2>
-                </div>
-                <Server className="h-4 w-4 text-zinc-600" />
+            <section className="panel overflow-hidden">
+              <div className="panel-header">
+                <h2 className="panel-title">Host runtime</h2>
+                <Server className="h-4 w-4 text-dim" strokeWidth={1.8} />
               </div>
-              <div className="grid grid-cols-2 gap-2 p-5">
+              <div className="grid grid-cols-2 gap-2 p-3">
                 <RuntimeStat icon={Server} label="Hostname" value={settings.server.hostname} />
                 <RuntimeStat
                   icon={Globe}
                   label="Platform"
-                  value={`${settings.server.platform} ${settings.server.arch}`}
+                  value={`${settings.server.platform}/${settings.server.arch}`}
                 />
                 <RuntimeStat icon={Terminal} label="Node" value={settings.server.nodeVersion} />
                 <RuntimeStat icon={Cpu} label="vCPU" value={String(settings.server.cpuCount)} />
@@ -463,65 +420,61 @@ PORT_RANGE_END=8010`}
                 />
                 <RuntimeStat
                   icon={Database}
-                  label="Bind address"
+                  label="Bind"
                   value={`${settings.config.bindHost}:${settings.config.apiPort}`}
                 />
               </div>
-            </motion.section>
+            </section>
 
-            <motion.section
-              initial={{ opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.1 }}
-              className="rounded-2xl border border-rose-500/15 bg-rose-500/[0.025] p-5"
-            >
-              <div className="flex items-center gap-2">
-                <Trash2 className="h-4 w-4 text-rose-400/80" />
-                <h2 className="text-sm font-semibold text-zinc-100">Notification history</h2>
+            <section className="overflow-hidden rounded-lg border border-danger/20 bg-danger/[0.025]">
+              <div className="border-b border-danger/15 px-4 py-2.5">
+                <div className="flex items-center gap-2">
+                  <Trash2 className="h-3.5 w-3.5 text-danger" />
+                  <h2 className="text-[12.5px] font-medium text-fg">Notification history</h2>
+                </div>
               </div>
-              <p className="mt-1.5 text-[11px] leading-5 text-zinc-500">
-                Remove all stored deployment notifications. This does not affect projects,
-                deployments or log files.
-              </p>
-              <div className="mt-3">
-                {confirmClear ? (
-                  <div className="flex items-center gap-2">
+              <div className="p-4">
+                <p className="text-[11px] leading-5 text-muted">
+                  Remove all stored deployment notifications. Projects, deployments and log files
+                  are not affected.
+                </p>
+                <div className="mt-3">
+                  {confirmClear ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void clearNotifications()}
+                        disabled={clearing}
+                        className="btn-danger h-7 px-2.5 text-[11px]"
+                      >
+                        {clearing ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3 w-3" />
+                        )}
+                        {clearing ? "Clearing…" : "Confirm clear"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClear(false)}
+                        className="btn-secondary h-7 px-2.5 text-[11px]"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
                     <button
                       type="button"
-                      onClick={() => void clearNotifications()}
-                      disabled={clearing}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/15 disabled:opacity-50"
+                      onClick={() => setConfirmClear(true)}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-raised px-2.5 text-[11px] font-medium text-muted transition hover:border-danger/30 hover:text-danger"
                     >
-                      {clearing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
-                      Yes, clear all
+                      <Trash2 className="h-3 w-3" />
+                      Clear notifications
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmClear(false)}
-                      className="btn-secondary h-8 px-3 text-[11px]"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClear(true)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-zinc-400 transition hover:border-rose-500/20 hover:text-rose-300"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    Clear notifications
-                  </button>
-                )}
+                  )}
+                </div>
               </div>
-            </motion.section>
-
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-500/15 bg-emerald-500/[0.035] px-4 py-3">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400/80" />
-              <p className="text-[10px] leading-4 text-zinc-500">
-                DeployDeck v1.0 · Node agent, SQLite, Docker socket and Socket.io are configured.
-              </p>
-            </div>
+            </section>
           </div>
         </div>
       ) : null}

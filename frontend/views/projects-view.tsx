@@ -1,20 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import {
-  GitBranch,
-  Loader2,
-  Plus,
-  RefreshCw,
-  Rocket,
-  TriangleAlert,
-} from "lucide-react";
+import { FolderGit2, GitBranch, Plus, RefreshCw, Rocket, TriangleAlert } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Deployment, Project } from "@/lib/types";
-import ProjectCard from "@/components/project-card";
+import ProjectRow from "@/components/project-row";
 import AddProjectModal from "@/components/add-project-modal";
 import EmptyState from "@/components/empty-state";
+import PageHeader from "@/components/page-header";
 import { useSocket } from "@/components/socket-provider";
 import { useToast } from "@/components/toast-provider";
 
@@ -110,7 +103,7 @@ export default function ProjectsView({
       setActiveByProject((current) => ({ ...current, [project.id]: response.deployment }));
       pushToast({
         type: "info",
-        title: "Pipeline queued",
+        title: "Deployment queued",
         message: `${project.name} deployment #${response.deployment.id} is starting.`,
       });
       onOpenLogs(response.deployment);
@@ -152,89 +145,68 @@ export default function ProjectsView({
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <p className="muted-label">Connected repositories</p>
-            <span className="rounded-full border border-white/10 bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9px] text-zinc-500">
+    <div className="space-y-6">
+      <PageHeader
+        title="Projects"
+        description="GitHub repositories connected to this deployment console."
+        meta={
+          !loading ? (
+            <span className="rounded-full border border-line bg-panel px-2 py-0.5 font-mono text-[10px] text-dim">
               {projects.length}
             </span>
-          </div>
-          <p className="mt-1 max-w-2xl text-xs leading-5 text-zinc-500">
-            Each project clones its tracked branch, optionally runs tests, builds a Docker image and
-            launches it on an auto-assigned host port.
-          </p>
-        </div>
+          ) : undefined
+        }
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => void loadProjects(true)}
+              disabled={refreshing || loading}
+              className="btn-secondary"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+            <button type="button" onClick={() => setAddOpen(true)} className="btn-primary">
+              <Plus className="h-3.5 w-3.5" />
+              Connect repository
+            </button>
+          </>
+        }
+      />
 
-        <div className="flex shrink-0 items-center gap-2">
+      {error ? (
+        <div className="flex items-center gap-2 rounded-lg border border-danger/20 bg-danger/[0.05] px-4 py-2.5">
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-danger" />
+          <p className="min-w-0 flex-1 text-[11.5px] text-danger/90">{error}</p>
           <button
             type="button"
             onClick={() => void loadProjects(true)}
-            disabled={refreshing || loading}
-            className="btn-secondary h-9 px-3 text-xs"
+            className="shrink-0 text-[10.5px] font-medium text-danger hover:text-[#fca5a5]"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            Refresh
-          </button>
-          <button
-            type="button"
-            onClick={() => setAddOpen(true)}
-            className="btn-primary h-9 px-3.5 text-xs"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Connect repo
+            Retry
           </button>
         </div>
-      </div>
-
-      <AnimatePresence initial={false}>
-        {error ? (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            className="overflow-hidden"
-          >
-            <div className="flex items-center gap-2 rounded-xl border border-rose-500/20 bg-rose-500/[0.05] px-4 py-3">
-              <TriangleAlert className="h-4 w-4 shrink-0 text-rose-400" />
-              <p className="min-w-0 flex-1 text-xs text-rose-300">{error}</p>
-              <button
-                type="button"
-                onClick={() => void loadProjects(true)}
-                className="text-[10px] font-semibold uppercase tracking-wide text-rose-300 hover:text-rose-200"
-              >
-                Retry
-              </button>
-            </div>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
+      ) : null}
 
       {loading ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
-          {[0, 1, 2].map((card) => (
+        <div className="overflow-hidden rounded-lg border border-line bg-panel">
+          {[0, 1, 2].map((row) => (
             <div
-              key={card}
-              className="rounded-2xl border border-white/10 bg-zinc-900/30 p-5"
+              key={row}
+              className="flex items-center gap-4 border-b border-line px-4 py-4 last:border-b-0"
             >
-              <div className="flex items-center gap-3">
-                <div className="skeleton h-10 w-10 rounded-xl" />
-                <div className="flex-1 space-y-2">
-                  <div className="skeleton h-3 w-32" />
-                  <div className="skeleton h-2.5 w-44" />
-                </div>
+              <div className="skeleton h-9 w-9" />
+              <div className="flex-1 space-y-2">
+                <div className="skeleton h-3 w-32" />
+                <div className="skeleton h-2.5 w-52 max-w-full" />
               </div>
-              <div className="skeleton mt-5 h-12 w-full" />
-              <div className="mt-5 space-y-3">
-                {[0, 1, 2, 3].map((row) => (
-                  <div key={row} className="flex items-center gap-2">
-                    <div className="skeleton h-4 w-12" />
-                    <div className="skeleton h-2.5 flex-1" />
-                  </div>
-                ))}
+              <div className="skeleton h-5 w-20" />
+              <div className="hidden flex-1 space-y-1.5 xl:block">
+                <div className="skeleton h-2.5 w-48 max-w-full" />
+                <div className="skeleton h-2 w-36" />
               </div>
-              <div className="skeleton mt-5 h-9 w-full" />
+              <div className="skeleton h-7 w-16" />
             </div>
           ))}
         </div>
@@ -242,19 +214,26 @@ export default function ProjectsView({
         <EmptyState
           icon={GitBranch}
           title="No repositories connected"
-          description="Connect a public GitHub repository that contains a Dockerfile at its root. DeployDeck handles git, tests, Docker builds, registry pushes and the container runtime."
+          description="Connect a GitHub repository with a Dockerfile at its root. DeployDeck clones it, builds an image and starts the container."
           action={
             <button type="button" onClick={() => setAddOpen(true)} className="btn-primary">
-              <Rocket className="h-4 w-4" />
+              <Rocket className="h-3.5 w-3.5" />
               Connect your first repository
             </button>
           }
           className="py-20"
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
-          {projects.map((project, index) => (
-            <ProjectCard
+        <section className="overflow-hidden rounded-lg border border-line bg-panel">
+          <div className="hidden grid-cols-[minmax(240px,1.3fr)_150px_minmax(200px,1fr)_190px] items-center gap-5 border-b border-line bg-white/[0.015] px-4 py-2.5 xl:grid">
+            <span className="table-heading">Repository</span>
+            <span className="table-heading">Status</span>
+            <span className="table-heading">Latest commit</span>
+            <span className="table-heading text-right">Actions</span>
+          </div>
+
+          {projects.map((project) => (
+            <ProjectRow
               key={project.id}
               project={project}
               activeDeployment={activeByProject[project.id] ?? null}
@@ -262,19 +241,17 @@ export default function ProjectsView({
               onDeploy={(selected) => void deploy(selected)}
               onDelete={removeProject}
               onOpenLogs={onOpenLogs}
-              index={index}
             />
           ))}
-        </div>
+        </section>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-white/[0.015] px-4 py-3 text-[10px] text-zinc-600">
-        <span className="inline-flex items-center gap-1.5">
-          <Loader2 className="h-3 w-3 text-emerald-500/60" />
-          Push events trigger deployments through the GitHub webhook endpoint.
-        </span>
-        <span className="font-mono">/api/webhooks/github</span>
-      </div>
+      {projects.length > 0 ? (
+        <p className="flex items-center gap-1.5 text-[10.5px] text-dim">
+          <FolderGit2 className="h-3 w-3" />
+          Expand a repository to inspect commits and build configuration.
+        </p>
+      ) : null}
 
       <AddProjectModal
         open={addOpen}

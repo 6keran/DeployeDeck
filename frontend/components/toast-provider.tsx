@@ -10,8 +10,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
-import { CheckCircle2, Info, X, XCircle } from "lucide-react";
 import { useSocket } from "./socket-provider";
 import type { NotificationItem } from "@/lib/types";
 
@@ -22,7 +22,6 @@ interface ToastItem {
   type: ToastType;
   title: string;
   message?: string;
-  duration: number;
 }
 
 interface ToastInput {
@@ -40,34 +39,22 @@ const ToastContext = createContext<ToastContextValue>({ pushToast: () => undefin
 
 const TOAST_STYLES: Record<
   ToastType,
-  {
-    border: string;
-    iconWrap: string;
-    icon: typeof CheckCircle2;
-    bar: string;
-    glow: string;
-  }
+  { icon: typeof Info; iconWrap: string; accent: string }
 > = {
   success: {
-    border: "border-emerald-500/30",
-    iconWrap: "bg-emerald-500/10 text-emerald-400",
     icon: CheckCircle2,
-    bar: "bg-emerald-400",
-    glow: "shadow-[0_0_35px_-18px_rgba(16,185,129,0.8)]",
+    iconWrap: "border-accent/20 bg-accent/10 text-accent",
+    accent: "bg-accent",
   },
   error: {
-    border: "border-rose-500/30",
-    iconWrap: "bg-rose-500/10 text-rose-400",
-    icon: XCircle,
-    bar: "bg-rose-400",
-    glow: "shadow-[0_0_35px_-18px_rgba(244,63,94,0.8)]",
+    icon: AlertTriangle,
+    iconWrap: "border-danger/20 bg-danger/10 text-danger",
+    accent: "bg-danger",
   },
   info: {
-    border: "border-sky-500/30",
-    iconWrap: "bg-sky-500/10 text-sky-400",
     icon: Info,
-    bar: "bg-sky-400",
-    glow: "shadow-[0_0_35px_-18px_rgba(14,165,233,0.8)]",
+    iconWrap: "border-sky-400/20 bg-sky-400/10 text-sky-300",
+    accent: "bg-sky-400",
   },
 };
 
@@ -86,23 +73,23 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const pushToast = useCallback(
-    (input: ToastInput) => {
-      counter.current += 1;
-      const id = `toast-${Date.now()}-${counter.current}`;
-      const duration = input.duration ?? 6_500;
+  const pushToast = useCallback((input: ToastInput) => {
+    counter.current += 1;
+    const id = `toast-${Date.now()}-${counter.current}`;
+    const duration = input.duration ?? 6_500;
 
-      setToasts((current) => [...current.slice(-3), { ...input, id, duration }]);
+    setToasts((current) => [
+      ...current.slice(-3),
+      { id, type: input.type, title: input.title, message: input.message },
+    ]);
 
-      const timer = setTimeout(() => {
-        setToasts((current) => current.filter((toast) => toast.id !== id));
-        timers.current.delete(id);
-      }, duration);
+    const timer = setTimeout(() => {
+      setToasts((current) => current.filter((toast) => toast.id !== id));
+      timers.current.delete(id);
+    }, duration);
 
-      timers.current.set(id, timer);
-    },
-    [],
-  );
+    timers.current.set(id, timer);
+  }, []);
 
   useEffect(() => {
     if (!socket) return;
@@ -139,9 +126,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div
         aria-live="polite"
         aria-atomic="false"
-        className="pointer-events-none fixed bottom-4 right-4 z-[130] flex w-[min(92vw,400px)] flex-col gap-3 sm:bottom-6 sm:right-6"
+        className="pointer-events-none fixed bottom-4 right-4 z-[130] flex w-[min(92vw,390px)] flex-col gap-2.5 sm:bottom-5 sm:right-5"
       >
-        <AnimatePresence initial={false} mode="popLayout">
+        <AnimatePresence initial={false}>
           {toasts.map((toast) => {
             const style = TOAST_STYLES[toast.type];
             const Icon = style.icon;
@@ -150,22 +137,23 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               <motion.div
                 key={toast.id}
                 layout
-                initial={{ opacity: 0, x: 56, scale: 0.94 }}
-                animate={{ opacity: 1, x: 0, scale: 1 }}
-                exit={{ opacity: 0, x: 70, scale: 0.95, transition: { duration: 0.18 } }}
-                transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                className={`pointer-events-auto relative overflow-hidden rounded-xl border bg-[#0c0c10]/95 p-3.5 pr-9 backdrop-blur-xl ${style.border} ${style.glow}`}
+                initial={{ opacity: 0, y: 10, scale: 0.985 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, x: 12, scale: 0.99 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="pointer-events-auto relative overflow-hidden rounded-lg border border-line bg-[#0d0f12] p-3.5 pr-9 shadow-[0_20px_60px_rgba(0,0,0,0.55)]"
               >
+                <span className={`absolute inset-y-0 left-0 w-0.5 ${style.accent}`} />
                 <div className="flex items-start gap-3">
                   <span
-                    className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${style.iconWrap}`}
+                    className={`grid h-7 w-7 shrink-0 place-items-center rounded-md border ${style.iconWrap}`}
                   >
-                    <Icon className="h-4 w-4" />
+                    <Icon className="h-3.5 w-3.5" strokeWidth={2} />
                   </span>
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-zinc-100">{toast.title}</p>
+                  <div className="min-w-0 pt-0.5">
+                    <p className="text-[12.5px] font-medium leading-4 text-fg">{toast.title}</p>
                     {toast.message ? (
-                      <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-zinc-400">
+                      <p className="mt-1 line-clamp-2 text-[11.5px] leading-[1.5] text-muted">
                         {toast.message}
                       </p>
                     ) : null}
@@ -175,18 +163,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   onClick={() => dismiss(toast.id)}
-                  className="absolute right-2.5 top-2.5 rounded-md p-1 text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200"
+                  className="absolute right-2 top-2 rounded-md p-1 text-dim transition hover:bg-white/[0.06] hover:text-fg"
                   aria-label="Dismiss notification"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
-
-                <motion.div
-                  className={`absolute inset-x-0 bottom-0 h-[2px] ${style.bar}`}
-                  initial={{ width: "100%" }}
-                  animate={{ width: "0%" }}
-                  transition={{ duration: toast.duration / 1_000, ease: "linear" }}
-                />
               </motion.div>
             );
           })}

@@ -1,6 +1,5 @@
 import type {
   CommitsResponse,
-  ContainerInfo,
   ContainersResponse,
   CreateProjectPayload,
   Deployment,
@@ -170,6 +169,3 @@ export const api = {
 
   getSettings: () => request<SettingsResponse>("/api/settings"),
 };
-
-export type ContainerAction = "start" | "stop" | "restart";
-export type ContainerState = ContainerInfo["state"];

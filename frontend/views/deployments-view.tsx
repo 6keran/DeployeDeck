@@ -1,13 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import {
-  ChevronRight,
   GitBranch,
   History,
   Loader2,
-  Radio,
   RefreshCw,
   RotateCcw,
   Search,
@@ -19,6 +16,7 @@ import { durationBetween, formatShortDate, shortSha, timeAgo } from "@/lib/forma
 import type { Deployment, Project } from "@/lib/types";
 import StatusBadge from "@/components/status-badge";
 import EmptyState from "@/components/empty-state";
+import PageHeader from "@/components/page-header";
 import { useSocket } from "@/components/socket-provider";
 import { useToast } from "@/components/toast-provider";
 
@@ -28,7 +26,7 @@ const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: "all", label: "All" },
   { id: "success", label: "Successful" },
   { id: "failed", label: "Failed" },
-  { id: "active", label: "Active" },
+  { id: "active", label: "In progress" },
 ];
 
 function matchesFilter(deployment: Deployment, filter: Filter): boolean {
@@ -167,155 +165,181 @@ export default function DeploymentsView({
     }
   };
 
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <p className="muted-label">Build ledger</p>
-            <span className="rounded-full border border-white/10 bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9px] text-zinc-500">
-              latest {deployments.length}
-            </span>
-          </div>
-          <p className="mt-1 max-w-2xl text-xs leading-5 text-zinc-500">
-            Every pipeline run with its commit, image tag and saved terminal output. Rollback
-            re-launches a previous image without rebuilding.
-          </p>
-        </div>
+  const resetFilters = () => {
+    setFilter("all");
+    setSearch("");
+  };
 
+  const renderActions = (deployment: Deployment, project: Project | undefined) => {
+    const isCurrent = project?.currentDeploymentId === deployment.id;
+    const canRollback =
+      deployment.status === "success" && !isCurrent && Boolean(project);
+
+    return (
+      <>
         <button
           type="button"
-          onClick={() => void loadData(true)}
-          disabled={refreshing}
-          className="btn-secondary h-9 shrink-0 px-3 text-xs"
+          onClick={() => onOpenLogs(deployment)}
+          className="btn-secondary h-7 px-2 text-[11px]"
+          title="Open build logs"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-          Refresh
+          <ScrollText className="h-3 w-3" />
+          Logs
         </button>
-      </div>
 
-      <AnimatePresence initial={false}>
-        {error ? (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            className="overflow-hidden"
+        {canRollback ? (
+          <button
+            type="button"
+            onClick={() => void rollback(deployment)}
+            disabled={Boolean(rollingBackId)}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-raised px-2 text-[11px] font-medium text-muted transition hover:border-line-strong hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
+            title={`Roll back to ${deployment.image}`}
           >
-            <div className="flex items-center gap-2 rounded-xl border border-rose-500/20 bg-rose-500/[0.05] px-4 py-3">
-              <TriangleAlert className="h-4 w-4 shrink-0 text-rose-400" />
-              <p className="min-w-0 flex-1 text-xs text-rose-300">{error}</p>
-              <button
-                type="button"
-                onClick={() => void loadData(true)}
-                className="text-[10px] font-semibold uppercase tracking-wide text-rose-300 hover:text-rose-200"
-              >
-                Retry
-              </button>
-            </div>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
+            {rollingBackId === deployment.id ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <RotateCcw className="h-3 w-3" />
+            )}
+            Rollback
+          </button>
+        ) : isCurrent ? (
+          <span className="inline-flex h-7 items-center gap-1.5 px-2 text-[10.5px] font-medium text-accent">
+            <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+            Active
+          </span>
+        ) : (
+          <span className="inline-flex h-7 items-center px-2 text-[10.5px] text-dim">—</span>
+        )}
+      </>
+    );
+  };
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-white/[0.07] bg-white/[0.02] p-1">
-          {FILTERS.map((item) => {
-            const active = filter === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setFilter(item.id)}
-                className={`relative rounded-md px-2.5 py-1.5 text-[11px] font-medium transition ${
-                  active ? "text-zinc-100" : "text-zinc-500 hover:text-zinc-300"
-                }`}
-              >
-                {active ? (
-                  <motion.span
-                    layoutId="deployment-filter"
-                    className="absolute inset-0 rounded-md border border-white/10 bg-white/[0.07]"
-                    transition={{ type: "spring", stiffness: 420, damping: 34 }}
-                  />
-                ) : null}
-                <span className="relative flex items-center gap-1.5">
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Deployments"
+        description="Build history, streamed logs and image rollbacks for every project on this host."
+        meta={
+          !loading ? (
+            <span className="chip">
+              {counts.active > 0 ? (
+                <>
+                  <span className="h-1.5 w-1.5 rounded-full bg-accent animate-soft-pulse" />
+                  {counts.active} in progress
+                </>
+              ) : (
+                <>
+                  {deployments.length} total
+                </>
+              )}
+            </span>
+          ) : undefined
+        }
+        actions={
+          <button
+            type="button"
+            onClick={() => void loadData(true)}
+            disabled={refreshing}
+            className="btn-secondary"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+        }
+      />
+
+      {error ? (
+        <div className="flex items-center gap-2 rounded-lg border border-danger/20 bg-danger/[0.05] px-4 py-2.5">
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-danger" />
+          <p className="min-w-0 flex-1 text-[11.5px] text-danger/90">{error}</p>
+          <button
+            type="button"
+            onClick={() => void loadData(true)}
+            className="shrink-0 text-[10.5px] font-medium text-danger hover:text-[#fca5a5]"
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
+
+      <section className="overflow-hidden rounded-lg border border-line bg-panel">
+        <div className="flex flex-col gap-3 border-b border-line p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div
+            role="tablist"
+            aria-label="Filter deployments by status"
+            className="flex flex-wrap items-center gap-0.5 rounded-md border border-line bg-[#0a0b0d] p-0.5"
+          >
+            {FILTERS.map((item) => {
+              const active = filter === item.id;
+              const countTone =
+                item.id === "failed" && counts.failed > 0
+                  ? "text-danger/90"
+                  : item.id === "success" && counts.success > 0
+                    ? "text-accent"
+                    : item.id === "active" && counts.active > 0
+                      ? "text-warn"
+                      : "text-dim";
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setFilter(item.id)}
+                  className={`flex h-7 items-center gap-1.5 rounded px-2.5 text-[11.5px] font-medium transition ${
+                    active
+                      ? "bg-raised text-fg shadow-[0_1px_0_rgba(255,255,255,0.035)_inset]"
+                      : "text-muted hover:text-fg"
+                  }`}
+                >
                   {item.label}
-                  {counts[item.id] > 0 ? (
-                    <span
-                      className={`font-mono text-[9px] ${
-                        item.id === "active" && counts.active > 0 ? "text-sky-400" : "text-zinc-600"
-                      }`}
-                    >
-                      {counts[item.id]}
-                    </span>
-                  ) : null}
-                  {item.id === "active" && counts.active > 0 ? (
-                    <span className="h-1 w-1 animate-pulse rounded-full bg-sky-400" />
-                  ) : null}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="relative w-full sm:w-64">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-600" />
-          <input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search project, commit, branch…"
-            className="input-field h-9 py-1.5 pl-9 text-xs"
-          />
-        </div>
-      </div>
-
-      <div className="surface-elevated overflow-hidden">
-        <div className="panel-heading">
-          <div>
-            <p className="muted-label">Deployment records</p>
-            <h2 className="mt-1 text-sm font-semibold text-zinc-100">
-              {loading ? "Loading…" : `${filtered.length} matching deployment${filtered.length === 1 ? "" : "s"}`}
-            </h2>
+                  <span className={`font-mono text-[10px] tabular-nums ${countTone}`}>
+                    {counts[item.id]}
+                  </span>
+                </button>
+              );
+            })}
           </div>
-          <div className="flex items-center gap-1.5 text-[10px] text-zinc-600">
-            <Radio className="h-3 w-3 text-emerald-500/60" />
-            realtime status
+
+          <div className="relative sm:w-64">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" />
+            <input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search project, commit or branch"
+              className="input-field h-8 pl-8 text-[11.5px]"
+              aria-label="Search deployments"
+            />
           </div>
         </div>
 
         {loading ? (
-          <div className="space-y-4 p-5">
+          <div className="divide-y divide-line/60">
             {[0, 1, 2, 3, 4].map((row) => (
-              <div key={row} className="flex items-center gap-4">
-                <div className="skeleton h-8 w-8 rounded-lg" />
+              <div key={row} className="flex items-center gap-4 px-4 py-3.5">
+                <div className="skeleton h-8 w-8" />
                 <div className="flex-1 space-y-2">
                   <div className="skeleton h-3 w-40" />
                   <div className="skeleton h-2.5 w-72 max-w-full" />
                 </div>
-                <div className="skeleton h-5 w-16" />
+                <div className="skeleton h-5 w-20" />
                 <div className="skeleton h-7 w-24" />
               </div>
             ))}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="p-5">
+          <div className="p-4">
             <EmptyState
-              icon={History}
-              title={deployments.length === 0 ? "No deployments recorded" : "No deployments match"}
+              icon={deployments.length === 0 ? History : Search}
+              title={deployments.length === 0 ? "No deployments yet" : "No matching deployments"}
               description={
                 deployments.length === 0
-                  ? "Deploy a connected project and the full pipeline log will be stored here for later inspection and rollback."
-                  : "Change the status filter or clear the search query to see more build records."
+                  ? "Deploy a connected project to record logs and enable rollbacks."
+                  : "Change the status filter or clear the search query."
               }
               action={
                 deployments.length > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFilter("all");
-                      setSearch("");
-                    }}
-                    className="btn-secondary"
-                  >
+                  <button type="button" onClick={resetFilters} className="btn-secondary">
                     Clear filters
                   </button>
                 ) : undefined
@@ -323,164 +347,240 @@ export default function DeploymentsView({
             />
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[940px] border-collapse text-left">
+          <>
+            <div className="divide-y divide-line/60 lg:hidden">
+              {filtered.map((deployment) => {
+                const project = projectById.get(deployment.projectId);
+                const isCurrent = project?.currentDeploymentId === deployment.id;
+
+                return (
+                  <article key={deployment.id} className="p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        <span
+                          className={`mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-md border font-mono text-[10px] tabular-nums ${
+                            deployment.status === "success"
+                              ? "border-line bg-raised text-muted"
+                              : deployment.status === "failed"
+                                ? "border-danger/25 bg-danger/[0.08] text-danger"
+                                : "border-warn/25 bg-warn/[0.08] text-warn"
+                          }`}
+                          title={`Deployment #${deployment.id}`}
+                        >
+                          {deployment.id}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="truncate text-[12.5px] font-medium text-fg">
+                              {deployment.projectName}
+                            </p>
+                            {isCurrent ? (
+                              <span className="inline-flex items-center gap-1 rounded border border-accent/20 bg-accent/[0.07] px-1.5 py-0.5 text-[9.5px] font-medium leading-none text-accent">
+                                <span className="h-1 w-1 rounded-full bg-accent" />
+                                Live
+                              </span>
+                            ) : null}
+                          </div>
+                          <p
+                            className="mt-0.5 truncate font-mono text-[10px] text-dim"
+                            title={deployment.image || ""}
+                          >
+                            {deployment.image || "image pending"}
+                          </p>
+                        </div>
+                      </div>
+                      <StatusBadge status={deployment.status} />
+                    </div>
+
+                    <div className="mt-3 rounded-md border border-line/70 bg-white/[0.012] px-2.5 py-2">
+                      <div className="flex items-center gap-2">
+                        <span className="shrink-0 rounded border border-line bg-white/[0.025] px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-muted">
+                          {shortSha(deployment.commitSha)}
+                        </span>
+                        <p
+                          className="min-w-0 truncate text-[11px] text-muted"
+                          title={deployment.commitMessage || ""}
+                        >
+                          {deployment.commitMessage ||
+                            (deployment.status === "failed"
+                              ? "No commit metadata"
+                              : "Waiting for checkout…")}
+                        </p>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-dim">
+                        <span className="inline-flex items-center gap-1">
+                          <GitBranch className="h-2.5 w-2.5" />
+                          {deployment.branch}
+                        </span>
+                        <span className="text-line-strong">·</span>
+                        <span>{deployment.trigger === "webhook" ? "webhook" : "manual"}</span>
+                        <span className="text-line-strong">·</span>
+                        <span>{formatShortDate(deployment.createdAt)}</span>
+                      </div>
+                    </div>
+
+                    {deployment.status === "failed" && deployment.error ? (
+                      <p
+                        className="mt-2 line-clamp-2 break-words text-[10.5px] leading-4 text-danger/80"
+                        title={deployment.error}
+                      >
+                        {deployment.error}
+                      </p>
+                    ) : deployment.hostPort ? (
+                      <p className="mt-2 font-mono text-[10px] text-dim">:{deployment.hostPort}</p>
+                    ) : null}
+
+                    <div className="mt-3 flex items-center justify-between gap-2">
+                      <p className="text-[10px] text-dim">
+                        {timeAgo(deployment.createdAt)} ·{" "}
+                        {durationBetween(deployment.startedAt, deployment.finishedAt)}
+                      </p>
+                      <div className="flex items-center gap-1.5">
+                        {renderActions(deployment, project)}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+
+            <div className="hidden overflow-x-auto lg:block">
+            <table className="w-full min-w-[680px] border-collapse text-left">
               <thead>
-                <tr className="border-b border-white/[0.06] text-[9px] uppercase tracking-[0.16em] text-zinc-600">
-                  <th className="px-5 py-3 font-semibold">Deployment</th>
-                  <th className="px-3 py-3 font-semibold">Commit</th>
-                  <th className="px-3 py-3 font-semibold">Status</th>
-                  <th className="hidden px-3 py-3 font-semibold xl:table-cell">Duration</th>
-                  <th className="hidden px-3 py-3 font-semibold lg:table-cell">Created</th>
-                  <th className="px-5 py-3 text-right font-semibold">Actions</th>
+                <tr className="border-b border-line bg-white/[0.015]">
+                  <th className="px-4 py-2.5 table-heading font-medium">Deployment</th>
+                  <th className="px-3 py-2.5 table-heading font-medium">Commit</th>
+                  <th className="px-3 py-2.5 table-heading font-medium">Status</th>
+                  <th className="hidden px-3 py-2.5 table-heading font-medium xl:table-cell">
+                    Duration
+                  </th>
+                  <th className="hidden px-3 py-2.5 table-heading font-medium lg:table-cell">
+                    Created
+                  </th>
+                  <th className="px-4 py-2.5 table-heading text-right font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((deployment, index) => {
+                {filtered.map((deployment) => {
                   const project = projectById.get(deployment.projectId);
                   const isCurrent = project?.currentDeploymentId === deployment.id;
-                  const canRollback =
-                    deployment.status === "success" &&
-                    !isCurrent &&
-                    Boolean(project);
 
                   return (
-                    <motion.tr
+                    <tr
                       key={deployment.id}
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ delay: Math.min(index * 0.02, 0.2) }}
-                      className="border-b border-white/[0.04] transition hover:bg-white/[0.02] last:border-b-0"
+                      className="border-b border-line/70 transition last:border-b-0 hover:bg-white/[0.018]"
                     >
-                      <td className="px-5 py-3.5">
+                      <td className="px-4 py-3">
                         <div className="flex items-start gap-2.5">
                           <span
-                            className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border font-mono text-[10px] ${
+                            className={`mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-md border font-mono text-[10px] tabular-nums ${
                               deployment.status === "success"
-                                ? "border-emerald-500/20 bg-emerald-500/[0.07] text-emerald-400"
+                                ? "border-line bg-raised text-muted"
                                 : deployment.status === "failed"
-                                  ? "border-rose-500/20 bg-rose-500/[0.07] text-rose-400"
-                                  : "border-sky-500/20 bg-sky-500/[0.07] text-sky-400"
+                                  ? "border-danger/25 bg-danger/[0.08] text-danger"
+                                  : "border-warn/25 bg-warn/[0.08] text-warn"
                             }`}
+                            title={`Deployment #${deployment.id}`}
                           >
-                            #{deployment.id}
+                            {deployment.id}
                           </span>
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
-                              <span className="max-w-[190px] truncate text-[11px] font-semibold text-zinc-200">
+                              <span className="max-w-[190px] truncate text-[12.5px] font-medium text-fg">
                                 {deployment.projectName}
                               </span>
                               {isCurrent ? (
-                                <span className="inline-flex items-center gap-1 rounded border border-emerald-500/20 bg-emerald-500/[0.07] px-1 py-0.5 text-[8px] font-semibold uppercase tracking-[0.1em] text-emerald-400">
-                                  <span className="h-1 w-1 rounded-full bg-emerald-400" />
-                                  current
+                                <span className="inline-flex items-center gap-1 rounded border border-accent/20 bg-accent/[0.07] px-1.5 py-0.5 text-[9.5px] font-medium leading-none text-accent">
+                                  <span className="h-1 w-1 rounded-full bg-accent" />
+                                  Live
                                 </span>
                               ) : null}
                             </div>
-                            <p className="mt-0.5 max-w-[240px] truncate font-mono text-[9px] text-zinc-600" title={deployment.image || ""}>
+                            <p
+                              className="mt-1 max-w-[240px] truncate font-mono text-[10px] text-dim"
+                              title={deployment.image || ""}
+                            >
                               {deployment.image || "image pending"}
-                            </p>
-                            <p className="mt-0.5 text-[9px] text-zinc-700">
-                              {deployment.trigger === "webhook" ? "webhook push" : "manual"} ·{" "}
-                              {deployment.hostPort ? `host :${deployment.hostPort}` : deployment.branch}
                             </p>
                           </div>
                         </div>
                       </td>
 
-                      <td className="px-3 py-3.5">
+                      <td className="px-3 py-3">
                         <div className="flex items-start gap-2">
-                          <span className="mt-0.5 shrink-0 rounded border border-white/[0.07] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9px] text-zinc-500">
+                          <span className="mt-0.5 shrink-0 rounded border border-line bg-white/[0.025] px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-muted">
                             {shortSha(deployment.commitSha)}
                           </span>
                           <div className="min-w-0">
-                            <p className="max-w-[250px] truncate text-[10px] text-zinc-400" title={deployment.commitMessage || ""}>
-                              {deployment.commitMessage || "Waiting for checkout…"}
+                            <p
+                              className="max-w-[250px] truncate text-[11.5px] text-muted"
+                              title={deployment.commitMessage || ""}
+                            >
+                              {deployment.commitMessage ||
+                                (deployment.status === "failed"
+                                  ? "No commit metadata"
+                                  : "Waiting for checkout…")}
                             </p>
-                            <p className="mt-0.5 inline-flex items-center gap-1 text-[9px] text-zinc-600">
+                            <p className="mt-0.5 inline-flex items-center gap-1 text-[10px] text-dim">
                               <GitBranch className="h-2.5 w-2.5" />
                               {deployment.branch}
+                              <span className="text-line-strong">·</span>
+                              {deployment.trigger === "webhook" ? "webhook" : "manual"}
                             </p>
                           </div>
                         </div>
                       </td>
 
-                      <td className="px-3 py-3.5">
+                      <td className="px-3 py-3">
                         <StatusBadge status={deployment.status} />
                         {deployment.status === "failed" && deployment.error ? (
                           <p
-                            className="mt-1 max-w-[160px] truncate text-[9px] text-rose-400/70"
+                            className="mt-1 max-w-[170px] truncate text-[10px] text-danger/75"
                             title={deployment.error}
                           >
                             {deployment.error}
                           </p>
+                        ) : deployment.hostPort ? (
+                          <p className="mt-1 font-mono text-[10px] text-dim">:{deployment.hostPort}</p>
                         ) : null}
                       </td>
 
-                      <td className="hidden px-3 py-3.5 xl:table-cell">
-                        <span className="font-mono text-[10px] text-zinc-500">
+                      <td className="hidden px-3 py-3 xl:table-cell">
+                        <span className="font-mono text-[11px] tabular-nums text-muted">
                           {durationBetween(deployment.startedAt, deployment.finishedAt)}
                         </span>
                       </td>
 
-                      <td className="hidden px-3 py-3.5 lg:table-cell">
-                        <span className="block text-[10px] text-zinc-500">
+                      <td className="hidden px-3 py-3 lg:table-cell">
+                        <span className="block text-[11px] text-muted">
                           {formatShortDate(deployment.createdAt)}
                         </span>
-                        <span className="text-[9px] text-zinc-600">{timeAgo(deployment.createdAt)}</span>
+                        <span className="mt-0.5 block text-[10px] text-dim">
+                          {timeAgo(deployment.createdAt)}
+                        </span>
                       </td>
 
-                      <td className="px-5 py-3.5">
+                      <td className="px-4 py-3">
                         <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => onOpenLogs(deployment)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-2 py-1.5 text-[10px] font-medium text-zinc-400 transition hover:border-white/20 hover:text-zinc-100"
-                          >
-                            <ScrollText className="h-3 w-3" />
-                            Logs
-                          </button>
-
-                          {canRollback ? (
-                            <button
-                              type="button"
-                              onClick={() => void rollback(deployment)}
-                              disabled={Boolean(rollingBackId)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/20 bg-amber-500/[0.06] px-2 py-1.5 text-[10px] font-medium text-amber-300 transition hover:bg-amber-500/[0.1] disabled:cursor-not-allowed disabled:opacity-50"
-                              title={`Roll back to ${deployment.image}`}
-                            >
-                              {rollingBackId === deployment.id ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                              ) : (
-                                <RotateCcw className="h-3 w-3" />
-                              )}
-                              Rollback
-                            </button>
-                          ) : isCurrent ? (
-                            <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/15 bg-emerald-500/[0.04] px-2 py-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-emerald-400/80">
-                              live
-                              <Radio className="h-2.5 w-2.5" />
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-1.5 text-[9px] text-zinc-700">
-                              <ChevronRight className="h-3 w-3" />
-                              {deployment.status === "failed" ? "no rollback" : "—"}
-                            </span>
-                          )}
+                          {renderActions(deployment, project)}
                         </div>
                       </td>
-                    </motion.tr>
+                    </tr>
                   );
                 })}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         )}
-      </div>
+      </section>
 
-      <p className="px-1 text-[9px] uppercase tracking-[0.14em] text-zinc-700">
-        Showing the latest {deployments.length} pipeline runs stored in SQLite
-      </p>
+      {!loading && filtered.length > 0 ? (
+        <p className="text-[10.5px] text-dim">
+          Showing {filtered.length} of {deployments.length} deployments
+          {search ? ` matching “${search}”` : ""}.
+        </p>
+      ) : null}
     </div>
   );
 }

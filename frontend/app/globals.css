@@ -4,26 +4,37 @@
 
 :root {
   color-scheme: dark;
-  --background: #070709;
+  --background: #090a0c;
 }
 
 * {
-  border-color: rgba(255, 255, 255, 0.06);
+  border-color: #22242a;
 }
 
 html {
   background-color: var(--background);
   scroll-behavior: smooth;
+  scrollbar-gutter: stable;
 }
 
 body {
-  @apply bg-zinc-950 text-zinc-200 antialiased;
+  @apply bg-canvas font-sans text-[13px] text-fg antialiased;
   text-rendering: optimizeLegibility;
+  font-feature-settings:
+    "cv02" 1,
+    "cv03" 1,
+    "cv04" 1,
+    "cv11" 1;
 }
 
 ::selection {
-  background-color: rgba(16, 185, 129, 0.3);
+  background-color: rgba(163, 230, 53, 0.25);
   color: #ffffff;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2b2e36 transparent;
 }
 
 ::-webkit-scrollbar {
@@ -32,17 +43,20 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(9, 9, 11, 0.8);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(63, 63, 70, 0.65);
-  border: 2px solid rgba(9, 9, 11, 0.9);
+  background: #2b2e36;
+  border: 3px solid transparent;
   border-radius: 999px;
+  background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(82, 82, 91, 0.85);
+  background: #3b3f49;
+  border: 3px solid transparent;
+  background-clip: content-box;
 }
 
 button,
@@ -59,88 +73,88 @@ select {
   font: inherit;
 }
 
+:where(button, a, [role="button"]):focus-visible {
+  outline: 2px solid rgba(163, 230, 53, 0.5);
+  outline-offset: 2px;
+}
+
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
+}
+
 @layer components {
-  .surface {
-    @apply rounded-2xl border border-white/10 bg-zinc-900/40 backdrop-blur-sm;
+  .panel {
+    @apply rounded-lg border border-line bg-panel;
   }
 
-  .surface-elevated {
-    @apply rounded-2xl border border-white/10 bg-[#0b0b0e]/95 shadow-panel backdrop-blur-xl;
+  .panel-header {
+    @apply flex min-h-[46px] items-center justify-between gap-3 border-b border-line px-4 py-2.5;
+  }
+
+  .panel-title {
+    @apply text-[13px] font-medium tracking-[-0.01em] text-fg;
+  }
+
+  .panel-caption {
+    @apply text-[11px] leading-4 text-dim;
+  }
+
+  .btn-primary,
+  .btn-secondary,
+  .btn-ghost,
+  .btn-danger {
+    @apply inline-flex h-8 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3 text-[12px] font-medium transition duration-150 disabled:cursor-not-allowed disabled:opacity-45;
   }
 
   .btn-primary {
-    @apply inline-flex select-none items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-emerald-950 shadow-glow transition duration-200 hover:bg-emerald-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none;
+    @apply bg-fg text-[#0b0c0e] hover:bg-white;
   }
 
   .btn-secondary {
-    @apply inline-flex select-none items-center justify-center gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-4 py-2 text-sm font-medium text-zinc-200 transition duration-200 hover:border-white/20 hover:bg-white/[0.07] focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500/40 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply border border-line bg-raised text-fg hover:border-line-strong hover:bg-[#171a1f];
   }
 
   .btn-ghost {
-    @apply inline-flex select-none items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-zinc-400 transition duration-200 hover:bg-white/[0.05] hover:text-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500/40 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply px-2.5 text-muted hover:bg-white/[0.05] hover:text-fg;
   }
 
-  .icon-button {
-    @apply inline-flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-zinc-400 transition duration-200 hover:border-white/20 hover:text-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500/40 disabled:cursor-not-allowed disabled:opacity-40;
+  .btn-danger {
+    @apply border border-danger/25 bg-danger/10 text-danger hover:bg-danger/15;
+  }
+
+  .icon-btn {
+    @apply inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line bg-panel text-muted transition duration-150 hover:border-line-strong hover:bg-raised hover:text-fg disabled:cursor-not-allowed disabled:opacity-40;
   }
 
   .input-field {
-    @apply w-full rounded-lg border border-white/10 bg-zinc-950/70 px-3.5 py-2.5 text-sm text-zinc-100 outline-none transition duration-200 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:ring-2 focus:ring-emerald-500/10;
+    @apply h-9 w-full rounded-md border border-line bg-[#0a0b0d] px-3 text-[12.5px] text-fg outline-none transition duration-150 placeholder:text-dim hover:border-line-strong/80 focus:border-accent/50 focus:ring-2 focus:ring-accent/10;
   }
 
   .field-label {
-    @apply mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-500;
+    @apply mb-1.5 block text-[11.5px] font-medium text-muted;
   }
 
-  .code-chip {
-    @apply inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.04] px-2 py-1 font-mono text-[11px] text-zinc-300;
+  .field-hint {
+    @apply mt-1.5 text-[11px] leading-[1.55] text-dim;
   }
 
-  .panel-heading {
-    @apply flex items-center justify-between gap-4 border-b border-white/[0.07] px-5 py-4;
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-md border border-line bg-white/[0.025] px-2 py-[3px] font-mono text-[10.5px] leading-none text-muted;
   }
 
-  .muted-label {
-    @apply text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-500;
+  .table-heading {
+    @apply text-left text-[10px] font-medium uppercase tracking-[0.12em] text-dim;
   }
-}
 
-.app-background {
-  background-color: #070709;
-  background-image:
-    radial-gradient(ellipse 70% 45% at 20% -10%, rgba(16, 185, 129, 0.09), transparent 65%),
-    radial-gradient(ellipse 55% 35% at 95% 0%, rgba(56, 189, 248, 0.065), transparent 60%),
-    radial-gradient(ellipse 60% 50% at 50% 110%, rgba(139, 92, 246, 0.045), transparent 65%);
-}
-
-.grid-overlay {
-  background-image:
-    linear-gradient(to right, rgba(113, 113, 122, 0.12) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(113, 113, 122, 0.12) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.8), transparent 78%);
-  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.8), transparent 78%);
-}
-
-.terminal-surface {
-  background:
-    radial-gradient(ellipse 80% 80% at 50% 0%, rgba(16, 185, 129, 0.035), transparent 65%),
-    #050506;
+  .skeleton {
+    @apply animate-pulse rounded-md bg-white/[0.055];
+  }
 }
 
 .log-line {
-  @apply whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.55] tracking-[-0.01em];
-}
-
-.skeleton {
-  background: linear-gradient(
-    90deg,
-    rgba(39, 39, 42, 0.45) 25%,
-    rgba(63, 63, 70, 0.55) 37%,
-    rgba(39, 39, 42, 0.45) 63%
-  );
-  background-size: 400% 100%;
-  @apply animate-shimmer rounded-md;
+  @apply whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.6] tracking-[-0.005em];
 }
 
 .line-clamp-2 {

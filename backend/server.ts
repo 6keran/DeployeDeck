@@ -14,9 +14,7 @@ import Database from "better-sqlite3";
 import { simpleGit } from "simple-git";
 import { Server as SocketIOServer } from "socket.io";
 
-/* -------------------------------------------------------------------------- */
-/* Configuration                                                              */
-/* -------------------------------------------------------------------------- */
+// Configuration
 
 const PORT = Number(process.env.PORT || 4000);
 const HOST = "0.0.0.0";
@@ -42,9 +40,7 @@ for (const dir of [DATA_DIR, LOGS_DIR, WORKSPACES_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
-/* -------------------------------------------------------------------------- */
-/* Database                                                                   */
-/* -------------------------------------------------------------------------- */
+// Database
 
 const db = new Database(DB_PATH);
 db.pragma("journal_mode = WAL");
@@ -101,9 +97,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at);
 `);
 
-/* -------------------------------------------------------------------------- */
-/* App / socket / docker                                                      */
-/* -------------------------------------------------------------------------- */
+// App / socket / docker
 
 const app = express();
 const httpServer = http.createServer(app);
@@ -132,9 +126,7 @@ app.use(
 
 app.disable("x-powered-by");
 
-/* -------------------------------------------------------------------------- */
-/* Types                                                                      */
-/* -------------------------------------------------------------------------- */
+// Types
 
 type LogLevel = "info" | "stdout" | "stderr" | "success" | "error" | "warning";
 type LogFn = (level: LogLevel, message: string) => void;
@@ -249,9 +241,7 @@ interface CreateProjectInput {
   imageBase: string;
 }
 
-/* -------------------------------------------------------------------------- */
-/* Small helpers                                                              */
-/* -------------------------------------------------------------------------- */
+// Helpers
 
 class HttpError extends Error {
   status: number;
@@ -345,9 +335,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
-/* -------------------------------------------------------------------------- */
-/* Validation / formatting                                                    */
-/* -------------------------------------------------------------------------- */
+// Validation / formatting
 
 function normalizeGitHubUrl(input: string): { repoUrl: string; owner: string; repo: string } | null {
   let value = input.trim();
@@ -441,9 +429,7 @@ function uniqueImageBase(name: string): string {
   return `${base}-${suffix}`;
 }
 
-/* -------------------------------------------------------------------------- */
-/* Database queries                                                           */
-/* -------------------------------------------------------------------------- */
+// Database queries
 
 const PROJECT_SELECT = `
   SELECT
@@ -591,9 +577,7 @@ function isProjectDeploying(projectId: number): boolean {
   return Boolean(row);
 }
 
-/* -------------------------------------------------------------------------- */
-/* GitHub commits proxy                                                       */
-/* -------------------------------------------------------------------------- */
+// GitHub commits proxy
 
 const commitCache = new Map<string, { expiresAt: number; commits: CommitSummary[]; rateRemaining: string | null }>();
 
@@ -660,9 +644,7 @@ async function fetchLatestCommits(
   return { commits, rateRemaining };
 }
 
-/* -------------------------------------------------------------------------- */
-/* Server stats                                                               */
-/* -------------------------------------------------------------------------- */
+// Server stats
 
 interface CpuSnapshot {
   idle: number;
@@ -830,9 +812,7 @@ async function buildStats() {
   };
 }
 
-/* -------------------------------------------------------------------------- */
-/* Docker helpers                                                             */
-/* -------------------------------------------------------------------------- */
+// Docker helpers
 
 function serializeContainer(container: Docker.ContainerInfo): SerializedContainer {
   const labels = container.Labels || {};
@@ -994,9 +974,7 @@ async function startProjectContainer(options: {
   return container.id;
 }
 
-/* -------------------------------------------------------------------------- */
-/* Pipeline logging / command execution                                       */
-/* -------------------------------------------------------------------------- */
+// Pipeline logging / command execution
 
 function createDeploymentLogger(deployment: DeploymentRecord): DeploymentLogger {
   const logPath = path.resolve(DATA_DIR, deployment.logFile);
@@ -1120,9 +1098,7 @@ async function runStreamingCommand(
   });
 }
 
-/* -------------------------------------------------------------------------- */
-/* Deployment engine                                                          */
-/* -------------------------------------------------------------------------- */
+// Deployment engine
 
 const activeProjects = new Set<number>();
 
@@ -1350,20 +1326,20 @@ async function executeDeployment(deploymentId: number): Promise<void> {
 
     log(
       "success",
-      `✅ Deployment successful. Container is live on host port ${hostPort} (container port ${project.containerPort}).`,
+      `Deployment successful. Container is live on host port ${hostPort} (container port ${project.containerPort}).`,
     );
 
     createNotification(
       "success",
-      "Deployment Successful ✅",
-      `${project.name} deployed successfully (deployment #${deploymentId}) on port ${hostPort}.`,
+      "Deployment successful",
+      `${project.name} deployed (deployment #${deploymentId}) on port ${hostPort}.`,
       deploymentId,
     );
     io.emit("containers:changed");
     broadcastDeployment(deploymentId);
   } catch (error) {
     const message = errorMessage(error);
-    log("error", `❌ Pipeline failed: ${message}`);
+    log("error", `Pipeline failed: ${message}`);
 
     db.prepare(
       "UPDATE deployments SET status = 'failed', error = ?, finished_at = ? WHERE id = ?",
@@ -1371,7 +1347,7 @@ async function executeDeployment(deploymentId: number): Promise<void> {
 
     createNotification(
       "error",
-      "Deployment Failed ❌",
+      "Deployment failed",
       `${project.name} deployment #${deploymentId} failed: ${truncate(message, 200)}`,
       deploymentId,
     );
@@ -1388,9 +1364,7 @@ async function executeDeployment(deploymentId: number): Promise<void> {
   }
 }
 
-/* -------------------------------------------------------------------------- */
-/* Routes: projects                                                           */
-/* -------------------------------------------------------------------------- */
+// Routes: projects
 
 app.get("/", (_req, res) => {
   res.json({
@@ -1571,9 +1545,7 @@ app.post(
   }),
 );
 
-/* -------------------------------------------------------------------------- */
-/* Routes: deployments                                                        */
-/* -------------------------------------------------------------------------- */
+// Routes: deployments
 
 app.get("/api/deployments", (req, res) => {
   const requestedLimit = Number(req.query.limit ?? 100);
@@ -1675,7 +1647,7 @@ app.post(
 
       createNotification(
         "success",
-        "Rollback Complete ✅",
+        "Rollback complete",
         `${project.name} rolled back to deployment #${source.id} on port ${hostPort}.`,
         source.id,
       );
@@ -1694,7 +1666,7 @@ app.post(
         if (error.status >= 500) {
           createNotification(
             "error",
-            "Rollback Failed ❌",
+            "Rollback failed",
             `${project.name}: ${truncate(error.message, 200)}`,
             source.id,
           );
@@ -1705,7 +1677,7 @@ app.post(
       const message = errorMessage(error);
       createNotification(
         "error",
-        "Rollback Failed ❌",
+        "Rollback failed",
         `${project.name} rollback to #${source.id} failed: ${truncate(message, 200)}`,
         source.id,
       );
@@ -1716,9 +1688,7 @@ app.post(
   }),
 );
 
-/* -------------------------------------------------------------------------- */
-/* Routes: containers                                                         */
-/* -------------------------------------------------------------------------- */
+// Routes: containers
 
 app.get(
   "/api/containers",
@@ -1841,9 +1811,7 @@ app.delete(
   }),
 );
 
-/* -------------------------------------------------------------------------- */
-/* Routes: notifications / settings                                           */
-/* -------------------------------------------------------------------------- */
+// Routes: notifications / settings
 
 app.get("/api/notifications", (_req, res) => {
   res.json(listNotifications(30));
@@ -1900,9 +1868,7 @@ app.get(
   }),
 );
 
-/* -------------------------------------------------------------------------- */
-/* GitHub webhook                                                             */
-/* -------------------------------------------------------------------------- */
+// GitHub webhook
 
 app.post(
   "/api/webhooks/github",
@@ -1991,9 +1957,7 @@ app.post(
   }),
 );
 
-/* -------------------------------------------------------------------------- */
-/* Errors / realtime / startup                                                */
-/* -------------------------------------------------------------------------- */
+// Errors / realtime / startup
 
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "API route not found." });
@@ -2028,13 +1992,8 @@ const statsTimer = setInterval(() => {
 statsTimer.unref();
 
 httpServer.listen(PORT, HOST, () => {
-  console.log("──────────────────────────────────────────────────────────");
-  console.log("  DeployDeck backend");
-  console.log(`  API:    http://${HOST}:${PORT}/api`);
-  console.log(`  Socket: ws://${HOST}:${PORT}`);
-  console.log(`  Data:   ${DATA_DIR}`);
-  console.log(`  Docker: ${DOCKER_SOCKET}`);
-  console.log("──────────────────────────────────────────────────────────");
+  console.log(`DeployDeck backend listening on http://${HOST}:${PORT}`);
+  console.log(`Data: ${DATA_DIR} | Docker: ${DOCKER_SOCKET}`);
 });
 
 process.on("unhandledRejection", (reason) => {
@@ -2047,7 +2006,7 @@ process.on("uncaughtException", (error) => {
 
 function shutdown(signal: string): void {
   console.log(`\n${signal} received, shutting down DeployDeck...`);
-  statsTimer && clearInterval(statsTimer);
+  clearInterval(statsTimer);
   httpServer.close(() => {
     try {
       db.close();

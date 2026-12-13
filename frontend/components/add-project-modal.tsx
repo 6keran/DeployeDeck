@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertCircle,
-  FolderGit2,
+  Github,
   GitBranch,
   Loader2,
   Plus,
+  Terminal,
   TestTube2,
   X,
 } from "lucide-react";
@@ -25,6 +25,11 @@ const EMPTY_FORM = {
   containerPort: "3000",
 };
 
+function deriveName(repoUrl: string): string {
+  const match = repoUrl.trim().match(/^https?:\/\/github\.com\/[^/]+\/([^/?#]+?)(?:\.git)?\/?$/i);
+  return match ? match[1] : "";
+}
+
 export default function AddProjectModal({
   open,
   onClose,
@@ -35,6 +40,7 @@ export default function AddProjectModal({
   onCreated: (project: Project) => void;
 }) {
   const [form, setForm] = useState(EMPTY_FORM);
+  const [nameTouched, setNameTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { pushToast } = useToast();
@@ -42,12 +48,23 @@ export default function AddProjectModal({
   useEffect(() => {
     if (!open) return;
     setForm(EMPTY_FORM);
+    setNameTouched(false);
     setError(null);
     setSubmitting(false);
   }, [open]);
 
   const update = (field: keyof typeof EMPTY_FORM, value: string) => {
+    setError(null);
     setForm((current) => ({ ...current, [field]: value }));
+  };
+
+  const updateRepo = (value: string) => {
+    setError(null);
+    setForm((current) => ({
+      ...current,
+      repoUrl: value,
+      name: nameTouched ? current.name : deriveName(value),
+    }));
   };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -89,7 +106,9 @@ export default function AddProjectModal({
       });
       onClose();
     } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : "Could not connect the repository.");
+      setError(
+        submitError instanceof Error ? submitError.message : "Could not connect the repository.",
+      );
     } finally {
       setSubmitting(false);
     }
@@ -100,194 +119,206 @@ export default function AddProjectModal({
       open={open}
       onClose={onClose}
       labelledBy="add-project-title"
-      className="max-w-2xl overflow-hidden rounded-2xl border border-white/10 bg-[#0b0b0e] shadow-panel"
+      className="max-w-[620px] overflow-hidden rounded-xl border border-line bg-[#0c0d10] shadow-[0_30px_100px_rgba(0,0,0,0.7)]"
     >
       <form onSubmit={submit}>
-        <div className="flex items-start justify-between gap-4 border-b border-white/[0.07] px-5 py-4 sm:px-6">
+        <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
           <div className="flex items-center gap-3">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/20 bg-emerald-500/10 text-emerald-400">
-              <FolderGit2 className="h-[18px] w-[18px]" />
+            <span className="grid h-9 w-9 place-items-center rounded-lg border border-line bg-raised text-fg">
+              <Github className="h-4 w-4" strokeWidth={1.8} />
             </span>
             <div>
-              <h2 id="add-project-title" className="text-base font-semibold text-zinc-100">
-                Connect a repository
+              <h2 id="add-project-title" className="text-[14px] font-medium text-fg">
+                Connect repository
               </h2>
-              <p className="mt-0.5 text-xs text-zinc-500">
-                GitHub repositories deploy from a Dockerfile at the repo root.
+              <p className="mt-0.5 text-[11.5px] text-dim">
+                Deploy from a Dockerfile at the repository root.
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="icon-button h-8 w-8 shrink-0"
+            className="icon-btn h-7 w-7"
             aria-label="Close"
           >
-            <X className="h-4 w-4" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        <div className="max-h-[68vh] space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
-          <AnimatePresence initial={false}>
-            {error ? (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                className="overflow-hidden"
-              >
-                <div className="flex items-start gap-2 rounded-lg border border-rose-500/20 bg-rose-500/[0.06] px-3 py-2.5">
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
-                  <p className="text-xs leading-5 text-rose-300">{error}</p>
-                </div>
-              </motion.div>
-            ) : null}
-          </AnimatePresence>
-
-          <div>
-            <label htmlFor="project-name" className="field-label">
-              Project name
-            </label>
-            <input
-              id="project-name"
-              value={form.name}
-              onChange={(event) => update("name", event.target.value)}
-              className="input-field"
-              placeholder="acme-dashboard"
-              autoFocus
-              autoComplete="off"
-              maxLength={60}
-            />
+        {error ? (
+          <div
+            role="alert"
+            className="flex items-start gap-2 border-b border-danger/20 bg-danger/[0.06] px-5 py-2.5"
+          >
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
+            <p className="text-[11.5px] leading-5 text-danger/90">{error}</p>
           </div>
+        ) : null}
 
-          <div>
-            <label htmlFor="repo-url" className="field-label">
-              GitHub repository URL
-            </label>
-            <div className="relative">
-              <GitBranch className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-600" />
-              <input
-                id="repo-url"
-                value={form.repoUrl}
-                onChange={(event) => update("repoUrl", event.target.value)}
-                className="input-field pl-9"
-                placeholder="https://github.com/owner/repository"
-                autoComplete="off"
-                spellCheck={false}
-              />
+        <div className="max-h-[68vh] space-y-6 overflow-y-auto px-5 py-5">
+          <section>
+            <div className="mb-3 flex items-center gap-2">
+              <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-dim">
+                Repository
+              </p>
+              <span className="h-px flex-1 bg-line" />
             </div>
-            <p className="mt-1.5 text-[11px] text-zinc-600">
-              Public GitHub repositories work out of the box. A GitHub token enables private API
-              metadata but clone access still uses the server&apos;s git configuration.
-            </p>
-          </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="branch" className="field-label">
-                Branch
+              <label htmlFor="repo-url" className="field-label">
+                GitHub repository URL
               </label>
-              <input
-                id="branch"
-                value={form.branch}
-                onChange={(event) => update("branch", event.target.value)}
-                className="input-field font-mono text-xs"
-                placeholder="main"
-                autoComplete="off"
-                spellCheck={false}
-              />
-            </div>
-            <div>
-              <label htmlFor="container-port" className="field-label">
-                App port inside container
-              </label>
-              <input
-                id="container-port"
-                type="number"
-                min={1}
-                max={65535}
-                value={form.containerPort}
-                onChange={(event) => update("containerPort", event.target.value)}
-                className="input-field font-mono text-xs"
-                placeholder="3000"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="test-command" className="field-label">
-              Test command <span className="normal-case tracking-normal text-zinc-600">(optional)</span>
-            </label>
-            <div className="relative">
-              <TestTube2 className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-600" />
-              <input
-                id="test-command"
-                value={form.testCommand}
-                onChange={(event) => update("testCommand", event.target.value)}
-                className="input-field pl-9 font-mono text-xs"
-                placeholder="npm test"
-                autoComplete="off"
-                spellCheck={false}
-              />
-            </div>
-            <p className="mt-1.5 text-[11px] text-zinc-600">
-              Runs inside the cloned repository before the image is built. A non-zero exit code
-              aborts the deployment.
-            </p>
-          </div>
-
-          <div>
-            <label htmlFor="docker-image" className="field-label">
-              Docker Hub image <span className="normal-case tracking-normal text-zinc-600">(optional)</span>
-            </label>
-            <div className="relative">
-              <Plus className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-600" />
-              <input
-                id="docker-image"
-                value={form.dockerImage}
-                onChange={(event) => update("dockerImage", event.target.value)}
-                className="input-field pl-9 font-mono text-xs"
-                placeholder="username/app"
-                autoComplete="off"
-                spellCheck={false}
-              />
-            </div>
-            <p className="mt-1.5 text-[11px] text-zinc-600">
-              When set, the image is pushed as <code className="text-zinc-400">image:v&lt;deploymentId&gt;</code>.
-              Run <code className="text-zinc-400">docker login</code> on the EC2 host first.
-            </p>
-          </div>
-
-          <div className="rounded-lg border border-sky-500/15 bg-sky-500/[0.04] px-3 py-2.5">
-            <div className="flex items-start gap-2">
-              <GitBranch className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400/80" />
-              <p className="text-[11px] leading-5 text-zinc-500">
-                Your application must listen on{" "}
-                <code className="text-zinc-300">0.0.0.0:{form.containerPort || "3000"}</code>{" "}
-                inside the container. The portal maps it to the next free host port starting at
-                8001.
+              <div className="relative">
+                <Github className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" />
+                <input
+                  id="repo-url"
+                  value={form.repoUrl}
+                  onChange={(event) => updateRepo(event.target.value)}
+                  className="input-field pl-9 font-mono text-[12px]"
+                  placeholder="https://github.com/owner/repository"
+                  autoFocus
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </div>
+              <p className="field-hint">
+                Public repositories work without credentials. Private repositories use the git
+                credential helper configured for the backend user.
               </p>
             </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="project-name" className="field-label">
+                  Project name
+                </label>
+                <input
+                  id="project-name"
+                  value={form.name}
+                  onChange={(event) => {
+                    setNameTouched(true);
+                    update("name", event.target.value);
+                  }}
+                  className="input-field"
+                  placeholder="my-app"
+                  autoComplete="off"
+                  maxLength={60}
+                />
+              </div>
+              <div>
+                <label htmlFor="branch" className="field-label">
+                  Branch
+                </label>
+                <div className="relative">
+                  <GitBranch className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" />
+                  <input
+                    id="branch"
+                    value={form.branch}
+                    onChange={(event) => update("branch", event.target.value)}
+                    className="input-field pl-9 font-mono text-[12px]"
+                    placeholder="main"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section>
+            <div className="mb-3 flex items-center gap-2">
+              <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-dim">
+                Build &amp; runtime
+              </p>
+              <span className="h-px flex-1 bg-line" />
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[160px_minmax(0,1fr)]">
+              <div>
+                <label htmlFor="container-port" className="field-label">
+                  App port
+                </label>
+                <input
+                  id="container-port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={form.containerPort}
+                  onChange={(event) => update("containerPort", event.target.value)}
+                  className="input-field font-mono text-[12px]"
+                  placeholder="3000"
+                />
+              </div>
+              <div>
+                <label htmlFor="test-command" className="field-label">
+                  Test command <span className="font-normal text-dim">— optional</span>
+                </label>
+                <div className="relative">
+                  <TestTube2 className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" />
+                  <input
+                    id="test-command"
+                    value={form.testCommand}
+                    onChange={(event) => update("testCommand", event.target.value)}
+                    className="input-field pl-9 font-mono text-[12px]"
+                    placeholder="npm test"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </div>
+              </div>
+            </div>
+            <p className="field-hint">
+              The test command runs inside the cloned repository before the image is built. A
+              non-zero exit code aborts the deployment.
+            </p>
+
+            <div className="mt-4">
+              <label htmlFor="docker-image" className="field-label">
+                Docker Hub image <span className="font-normal text-dim">— optional</span>
+              </label>
+              <div className="relative">
+                <Plus className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" />
+                <input
+                  id="docker-image"
+                  value={form.dockerImage}
+                  onChange={(event) => update("dockerImage", event.target.value)}
+                  className="input-field pl-9 font-mono text-[12px]"
+                  placeholder="username/app"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </div>
+              <p className="field-hint">
+                When set, the image is pushed as{" "}
+                <code className="font-mono text-muted">image:v&lt;deploymentId&gt;</code>. Run{" "}
+                <code className="font-mono text-muted">docker login</code> on the host first.
+              </p>
+            </div>
+          </section>
+
+          <div className="flex items-start gap-2.5 rounded-lg border border-accent/15 bg-accent/[0.04] px-3 py-2.5">
+            <Terminal className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+            <p className="text-[11px] leading-5 text-muted">
+              The application must listen on{" "}
+              <code className="font-mono text-fg">0.0.0.0:{form.containerPort || "3000"}</code>{" "}
+              inside the container. DeployDeck maps it to the next free host port starting at 8001.
+            </p>
           </div>
         </div>
 
-        <div className="flex flex-col-reverse gap-2 border-t border-white/[0.07] bg-white/[0.015] px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <p className="text-[10px] uppercase tracking-[0.14em] text-zinc-600">
-            Pipeline: clone → test → build → push → run
-          </p>
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={onClose} className="btn-secondary flex-1 sm:flex-none">
-              Cancel
-            </button>
-            <button type="submit" disabled={submitting} className="btn-primary flex-1 sm:flex-none">
-              {submitting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <FolderGit2 className="h-4 w-4" />
-              )}
-              {submitting ? "Connecting…" : "Connect repository"}
-            </button>
-          </div>
+        <div className="flex flex-col-reverse gap-2 border-t border-line bg-white/[0.012] px-5 py-3.5 sm:flex-row sm:items-center sm:justify-end">
+          <button type="button" onClick={onClose} className="btn-secondary">
+            Cancel
+          </button>
+          <button type="submit" disabled={submitting} className="btn-primary">
+            {submitting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Github className="h-3.5 w-3.5" />
+            )}
+            {submitting ? "Connecting…" : "Connect repository"}
+          </button>
         </div>
       </form>
     </Modal>

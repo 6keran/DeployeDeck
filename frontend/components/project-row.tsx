@@ -1,0 +1,424 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ExternalLink,
+  GitBranch,
+  Github,
+  Loader2,
+  RefreshCw,
+  Rocket,
+  ScrollText,
+  TestTube2,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
+import { api, deployedAppUrl } from "@/lib/api";
+import { shortSha, timeAgo } from "@/lib/format";
+import type { Commit, Deployment, Project } from "@/lib/types";
+import StatusBadge from "./status-badge";
+
+interface ProjectRowProps {
+  project: Project;
+  activeDeployment: Deployment | null;
+  deploying: boolean;
+  onDeploy: (project: Project) => void;
+  onDelete: (project: Project) => Promise<void>;
+  onOpenLogs: (deployment: Deployment) => void;
+}
+
+export default function ProjectRow({
+  project,
+  activeDeployment,
+  deploying,
+  onDeploy,
+  onDelete,
+  onOpenLogs,
+}: ProjectRowProps) {
+  const [commits, setCommits] = useState<Commit[]>([]);
+  const [commitsLoading, setCommitsLoading] = useState(true);
+  const [commitsError, setCommitsError] = useState<string | null>(null);
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  const repoPath = useMemo(
+    () => project.repoUrl.replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, ""),
+    [project.repoUrl],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    setCommitsLoading(true);
+    setCommitsError(null);
+
+    api
+      .getCommits(project.id)
+      .then((response) => {
+        if (!cancelled) setCommits(response.commits);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setCommitsError(error instanceof Error ? error.message : "Could not load commits.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setCommitsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [project.id, project.lastDeployedAt, refreshToken]);
+
+  const appUrl = deployedAppUrl(project.currentHostPort);
+  const isLive =
+    project.currentDeploymentStatus === "success" &&
+    Boolean(project.currentHostPort) &&
+    Boolean(appUrl);
+  const building = Boolean(activeDeployment) || deploying;
+  const latestCommit = commits[0];
+
+  const handleDelete = async () => {
+    setDeleting(true);
+    try {
+      await onDelete(project);
+    } finally {
+      setDeleting(false);
+      setConfirmDelete(false);
+    }
+  };
+
+  return (
+    <div className="border-b border-line last:border-b-0">
+      <div className="flex flex-col gap-3 px-4 py-4 transition hover:bg-white/[0.018] xl:grid xl:grid-cols-[minmax(240px,1.3fr)_150px_minmax(200px,1fr)_190px] xl:items-center xl:gap-5">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="relative grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-raised">
+            <Github className="h-4 w-4 text-muted" strokeWidth={1.8} />
+            {isLive ? (
+              <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-panel bg-accent" />
+            ) : null}
+          </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <p className="truncate text-[13px] font-medium text-fg">{project.name}</p>
+              <a
+                href={project.repoUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="shrink-0 text-dim transition hover:text-fg"
+                title="Open repository on GitHub"
+              >
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+            <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[10.5px] text-dim">
+              <span className="truncate font-mono" title={repoPath}>
+                {repoPath}
+              </span>
+              <span className="text-line-strong">·</span>
+              <span className="inline-flex shrink-0 items-center gap-1">
+                <GitBranch className="h-2.5 w-2.5" />
+                {project.branch}
+              </span>
+              {project.testCommand ? (
+                <span className="hidden shrink-0 items-center gap-1 sm:inline-flex" title={project.testCommand}>
+                  <span className="text-line-strong">·</span>
+                  <TestTube2 className="h-2.5 w-2.5" />
+                  tests
+                </span>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3 xl:block">
+          <StatusBadge
+            status={activeDeployment?.status ?? project.currentDeploymentStatus ?? "idle"}
+          />
+          <div className="min-w-0 xl:mt-1.5">
+            {activeDeployment ? (
+              <p className="truncate text-[10.5px] text-muted">
+                deploy #{activeDeployment.id} running
+              </p>
+            ) : isLive && appUrl ? (
+              <a
+                href={appUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-mono text-[10px] text-accent transition hover:text-[#c2f56f]"
+              >
+                :{project.currentHostPort}
+                <ArrowUpRight className="h-2.5 w-2.5" />
+              </a>
+            ) : (
+              <p className="truncate text-[10.5px] text-dim">
+                {project.lastDeployedAt ? timeAgo(project.lastDeployedAt) : "never deployed"}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="min-w-0 xl:pr-2">
+          {commitsLoading ? (
+            <div className="space-y-1.5">
+              <div className="skeleton h-2.5 w-44 max-w-full" />
+              <div className="skeleton h-2 w-32" />
+            </div>
+          ) : commitsError ? (
+            <button
+              type="button"
+              onClick={() => setRefreshToken((token) => token + 1)}
+              className="flex items-center gap-1.5 text-[10.5px] text-warn transition hover:text-[#fcd34d]"
+              title={commitsError}
+            >
+              <TriangleAlert className="h-3 w-3" />
+              Commit feed unavailable · retry
+            </button>
+          ) : latestCommit ? (
+            <a
+              href={latestCommit.url}
+              target="_blank"
+              rel="noreferrer"
+              className="group/commit block min-w-0"
+            >
+              <p className="truncate text-[11.5px] text-muted transition group-hover/commit:text-fg">
+                {latestCommit.message}
+              </p>
+              <p className="mt-0.5 truncate font-mono text-[10px] text-dim">
+                {latestCommit.shortSha} · {latestCommit.author} · {timeAgo(latestCommit.date)}
+              </p>
+            </a>
+          ) : (
+            <p className="text-[10.5px] text-dim">No commits on this branch</p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 xl:justify-end">
+          <button
+            type="button"
+            onClick={() => onDeploy(project)}
+            disabled={building}
+            className={`h-7 px-2.5 text-[11px] ${
+              building ? "btn-secondary" : "btn-primary"
+            }`}
+          >
+            {building ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Rocket className="h-3 w-3" />
+            )}
+            {deploying ? "Queuing" : activeDeployment ? "Running" : "Deploy"}
+          </button>
+
+          {activeDeployment ? (
+            <button
+              type="button"
+              onClick={() => onOpenLogs(activeDeployment)}
+              className="icon-btn h-7 w-7"
+              title="Stream build logs"
+            >
+              <ScrollText className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => setExpanded((current) => !current)}
+            className="icon-btn h-7 w-7"
+            aria-expanded={expanded}
+            aria-controls={`project-details-${project.id}`}
+            title={expanded ? "Hide details" : "Show details"}
+          >
+            <ChevronDown
+              className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                expanded ? "rotate-180" : ""
+              }`}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setConfirmDelete(true)}
+            className="icon-btn h-7 w-7 hover:border-danger/30 hover:text-danger"
+            title={`Delete ${project.name}`}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {confirmDelete ? (
+        <div className="flex flex-col gap-3 border-t border-danger/15 bg-danger/[0.045] px-4 py-3 sm:flex-row sm:items-center">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
+            <p className="text-[11.5px] leading-5 text-muted">
+              Delete <span className="font-medium text-fg">{project.name}</span>? This stops its
+              container and removes its deployment records, logs and workspace.
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleDelete()}
+              disabled={deleting}
+              className="btn-danger h-7 px-2.5 text-[11px]"
+            >
+              {deleting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
+              {deleting ? "Deleting…" : "Delete project"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(false)}
+              className="btn-secondary h-7 px-2.5 text-[11px]"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {expanded ? (
+        <div
+          id={`project-details-${project.id}`}
+          className="grid gap-6 border-t border-line bg-[#0a0b0d] px-4 py-4 md:grid-cols-2"
+        >
+          <div>
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-dim">
+                Recent commits
+              </p>
+              <button
+                type="button"
+                onClick={() => setRefreshToken((token) => token + 1)}
+                className="inline-flex items-center gap-1 text-[10px] text-dim transition hover:text-fg"
+                title="Refresh commits"
+              >
+                <RefreshCw className={`h-3 w-3 ${commitsLoading ? "animate-spin" : ""}`} />
+                Refresh
+              </button>
+            </div>
+
+            <div className="mt-2.5 overflow-hidden rounded-md border border-line bg-panel/60">
+              {commitsLoading ? (
+                <div className="space-y-2 p-3">
+                  {[0, 1, 2, 3, 4].map((row) => (
+                    <div key={row} className="flex items-center gap-2">
+                      <div className="skeleton h-3 w-12" />
+                      <div className="skeleton h-3 flex-1" />
+                    </div>
+                  ))}
+                </div>
+              ) : commitsError ? (
+                <div className="p-3">
+                  <p className="text-[11px] leading-5 text-warn">{commitsError}</p>
+                  <button
+                    type="button"
+                    onClick={() => setRefreshToken((token) => token + 1)}
+                    className="mt-1 text-[10.5px] font-medium text-warn hover:text-[#fcd34d]"
+                  >
+                    Try again
+                  </button>
+                </div>
+              ) : commits.length === 0 ? (
+                <p className="p-3 text-[11px] text-dim">No commits found on this branch.</p>
+              ) : (
+                commits.map((commit, commitIndex) => (
+                  <a
+                    key={commit.sha}
+                    href={commit.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-start gap-2.5 border-b border-line/60 px-3 py-2 transition last:border-b-0 hover:bg-white/[0.025]"
+                  >
+                    <span
+                      className={`mt-0.5 shrink-0 font-mono text-[10px] ${
+                        commitIndex === 0 ? "text-accent" : "text-dim"
+                      }`}
+                    >
+                      {commit.shortSha}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[11px] text-muted">{commit.message}</span>
+                      <span className="mt-0.5 block truncate text-[9.5px] text-dim">
+                        {commit.author} · {timeAgo(commit.date)}
+                      </span>
+                    </span>
+                  </a>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div>
+            <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-dim">
+              Configuration
+            </p>
+            <dl className="mt-2.5 grid grid-cols-[118px_minmax(0,1fr)] gap-y-2.5 rounded-md border border-line bg-panel/60 p-3 text-[11px]">
+              <dt className="text-dim">Branch</dt>
+              <dd className="font-mono text-muted">{project.branch}</dd>
+              <dt className="text-dim">Container port</dt>
+              <dd className="font-mono text-muted">
+                {project.containerPort}
+                {project.currentHostPort ? (
+                  <span className="text-dim"> → host :{project.currentHostPort}</span>
+                ) : null}
+              </dd>
+              <dt className="text-dim">Test command</dt>
+              <dd className="truncate font-mono text-muted" title={project.testCommand || ""}>
+                {project.testCommand || <span className="text-dim">not configured</span>}
+              </dd>
+              <dt className="text-dim">Docker Hub</dt>
+              <dd className="truncate font-mono text-muted" title={project.dockerImage || ""}>
+                {project.dockerImage || <span className="text-dim">local image only</span>}
+              </dd>
+              <dt className="text-dim">Current image</dt>
+              <dd
+                className="truncate font-mono text-muted"
+                title={project.currentDeploymentImage || ""}
+              >
+                {project.currentDeploymentImage || (
+                  <span className="text-dim">no successful build</span>
+                )}
+              </dd>
+            </dl>
+
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {isLive && appUrl ? (
+                <a
+                  href={appUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-md border border-accent/20 bg-accent/[0.07] px-2.5 text-[10.5px] font-medium text-accent transition hover:bg-accent/[0.12]"
+                >
+                  Open application
+                  <ArrowUpRight className="h-3 w-3" />
+                </a>
+              ) : (
+                <span className="text-[10.5px] text-dim">No live deployment for this project.</span>
+              )}
+              {latestCommit ? (
+                <a
+                  href={latestCommit.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-7 items-center gap-1.5 px-1 text-[10.5px] text-dim transition hover:text-fg"
+                >
+                  View on GitHub
+                  <ExternalLink className="h-2.5 w-2.5" />
+                </a>
+              ) : null}
+            </div>
+
+            <p className="mt-3 truncate font-mono text-[9.5px] text-dim" title={project.imageBase}>
+              image base · {project.imageBase}
+            </p>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

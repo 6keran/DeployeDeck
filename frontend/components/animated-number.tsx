@@ -1,23 +1,42 @@
 "use client";
 
-import { useEffect } from "react";
-import { motion, useSpring, useTransform } from "framer-motion";
+import { useEffect, useRef } from "react";
+import {
+  animate,
+  motion,
+  useMotionValue,
+  useReducedMotion,
+  useTransform,
+} from "framer-motion";
 
-export function AnimatedNumber({
+export default function AnimatedNumber({
   value,
-  className,
+  className = "",
 }: {
   value: number;
   className?: string;
 }) {
-  const spring = useSpring(0, { stiffness: 80, damping: 22, mass: 0.9 });
-  const display = useTransform(spring, (latest) =>
-    Math.max(0, Math.round(latest)).toLocaleString(),
+  const reducedMotion = useReducedMotion();
+  const motionValue = useMotionValue(0);
+  const initialised = useRef(false);
+  const display = useTransform(motionValue, (latest) =>
+    Math.round(latest).toLocaleString(),
   );
 
   useEffect(() => {
-    spring.set(value);
-  }, [spring, value]);
+    if (reducedMotion) {
+      motionValue.set(value);
+      return;
+    }
+
+    const controls = animate(motionValue, value, {
+      duration: initialised.current ? 0.45 : 0.7,
+      ease: [0.22, 1, 0.36, 1],
+    });
+    initialised.current = true;
+
+    return () => controls.stop();
+  }, [motionValue, reducedMotion, value]);
 
   return <motion.span className={className}>{display}</motion.span>;
 }
