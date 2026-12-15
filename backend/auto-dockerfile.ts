@@ -87,6 +87,20 @@ export function detectContainerPortFromDockerfile(content: string): {
   return { port: null, source: "none" };
 }
 
+function readTextNormalized(filePath: string): string {
+  const buf = fs.readFileSync(filePath);
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return buf.subarray(2).toString("utf16le");
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const swapped = Buffer.from(buf.subarray(2));
+    swapped.swap16();
+    return swapped.toString("utf16le");
+  }
+  const utf8 = buf.toString("utf8");
+  return utf8.charCodeAt(0) === 0xfeff ? utf8.slice(1) : utf8;
+}
+
 function findDjangoWsgiTarget(buildContext: string): string | null {
   try {
     const entries = fs.readdirSync(buildContext, { withFileTypes: true });
@@ -392,11 +406,13 @@ export function generateFrameworkDockerfile(buildContext: string): {
   if (jsResult) return jsResult;
 
   // Python (Django, FastAPI, Flask, Streamlit, Generic)
-  const reqTxtPath = path.join(buildContext, "requirements.txt");
-  const pyprojectPath = path.join(buildContext, "pyproject.toml");
-  const hasReqTxt = fs.existsSync(reqTxtPath);
-  const hasPyproject = fs.existsSync(pyprojectPath);
   const rootEntries = fs.readdirSync(buildContext);
+  const reqFileName = rootEntries.find((f) => f.toLowerCase() === "requirements.txt") || null;
+  const reqTxtPath = reqFileName ? path.join(buildContext, reqFileName) : null;
+  const pyprojectFileName = rootEntries.find((f) => f.toLowerCase() === "pyproject.toml") || null;
+  const pyprojectPath = pyprojectFileName ? path.join(buildContext, pyprojectFileName) : null;
+  const hasReqTxt = Boolean(reqTxtPath && fs.statSync(reqTxtPath).isFile());
+  const hasPyproject = Boolean(pyprojectPath && fs.statSync(pyprojectPath).isFile());
   const pyEntry =
     ["main.py", "app.py", "streamlit_app.py", "server.py"].find((f) =>
       fs.existsSync(path.join(buildContext, f)),
@@ -404,12 +420,10 @@ export function generateFrameworkDockerfile(buildContext: string): {
   const hasManagePy = fs.existsSync(path.join(buildContext, "manage.py"));
 
   if (hasReqTxt || hasPyproject || pyEntry || hasManagePy) {
-    const depText = [
-      hasReqTxt ? fs.readFileSync(reqTxtPath, "utf8") : "",
-      hasPyproject ? fs.readFileSync(pyprojectPath, "utf8") : "",
-    ]
-      .join("\n")
-      .toLowerCase();
+    const reqLower = hasReqTxt && reqTxtPath ? readTextNormalized(reqTxtPath).toLowerCase() : "";
+    const pyprojectLower =
+      hasPyproject && pyprojectPath ? readTextNormalized(pyprojectPath).toLowerCase() : "";
+    const depText = `${reqLower}\n${pyprojectLower}`.toLowerCase();
 
     const appFirst =
       ["app.py", "main.py", "server.py"].find((f) =>
@@ -431,7 +445,7 @@ export function generateFrameworkDockerfile(buildContext: string): {
       label = "Python (Django)";
       const wsgiTarget = findDjangoWsgiTarget(buildContext);
       if (wsgiTarget) {
-        if (!depText.includes("gunicorn")) extraInstalls.push("gunicorn");
+        extraInstalls.push("gunicorn");
         cmd = `CMD ["gunicorn", "-b", "0.0.0.0:8000", "${wsgiTarget}"]`;
       } else {
         cmd = 'CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]';
@@ -447,21 +461,23 @@ export function generateFrameworkDockerfile(buildContext: string): {
     } else if (depText.includes("fastapi") || depText.includes("uvicorn")) {
       label = "Python (FastAPI)";
       const mod = mainFirst.replace(/\.py$/i, "");
-      if (!depText.includes("uvicorn")) extraInstalls.push("uvicorn");
+      extraInstalls.push("uvicorn");
       cmd = `CMD ["uvicorn", "${mod}:app", "--host", "0.0.0.0", "--port", "8000"]`;
     } else if (depText.includes("flask") || depText.includes("gunicorn")) {
       label = "Python (Flask)";
       const mod = appFirst.replace(/\.py$/i, "");
-      if (!depText.includes("gunicorn")) extraInstalls.push("gunicorn");
+      extraInstalls.push("gunicorn");
       cmd = `CMD ["gunicorn", "-b", "0.0.0.0:8000", "${mod}:app"]`;
     }
 
     const lines = ["FROM python:3.11-slim", "WORKDIR /app"];
-    if (hasReqTxt) {
-      lines.push("COPY requirements.txt .", "RUN pip install --no-cache-dir -r requirements.txt");
-    }
-    if (extraInstalls.length > 0) {
-      lines.push(`RUN pip install --no-cache-dir ${extraInstalls.join(" ")}`);
+    const uniqueExtras = [...new Set(extraInstalls)];
+    if (hasReqTxt && reqFileName) {
+      lines.push(`COPY ${reqFileName} .`);
+      const extraSuffix = uniqueExtras.length > 0 ? ` ${uniqueExtras.join(" ")}` : "";
+      lines.push(`RUN pip install --no-cache-dir -r ${reqFileName}${extraSuffix}`);
+    } else if (uniqueExtras.length > 0) {
+      lines.push(`RUN pip install --no-cache-dir ${uniqueExtras.join(" ")}`);
     }
     lines.push("COPY . .");
     if (hasPyproject && !hasReqTxt) {
