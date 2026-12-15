@@ -2396,6 +2396,9 @@ async function executeDeployment(deploymentId: number): Promise<void> {
         "info",
         `No Dockerfile found — auto-detected: ${resolution.label} (Container Port: ${effectiveContainerPort})`,
       );
+      for (const note of resolution.notes) {
+        log("info", note);
+      }
       for (const dfLine of resolution.dockerfileContent.split("\n")) {
         log("info", `  ${dfLine || " "}`);
       }

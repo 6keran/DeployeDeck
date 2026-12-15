@@ -10,6 +10,7 @@ export interface DockerfileResolution {
   dockerfileContent: string;
   containerPort: number;
   portNote: string | null;
+  notes: string[];
 }
 
 export function findDockerfileCaseInsensitive(targetPath: string): string | null {
@@ -99,6 +100,61 @@ function readTextNormalized(filePath: string): string {
   }
   const utf8 = buf.toString("utf8");
   return utf8.charCodeAt(0) === 0xfeff ? utf8.slice(1) : utf8;
+}
+
+function detectPythonDbInit(
+  buildContext: string,
+  preferredEntry?: string,
+): { runLines: string[]; notes: string[] } {
+  const runLines: string[] = [];
+  const notes: string[] = [];
+
+  const standaloneScripts = ["init_db.py", "create_db.py", "setup_db.py"];
+  const matchedScripts = new Set<string>();
+
+  for (const script of standaloneScripts) {
+    const scriptPath = path.join(buildContext, script);
+    if (fs.existsSync(scriptPath) && fs.statSync(scriptPath).isFile()) {
+      matchedScripts.add(script);
+      runLines.push(`RUN python ${script}`);
+      notes.push(
+        `Auto-detected standalone DB init script ${script} — adding DB initialization step to Dockerfile`,
+      );
+    }
+  }
+
+  const entryCandidates = [preferredEntry, "app.py", "main.py"].filter(
+    (item): item is string => Boolean(item && !matchedScripts.has(item)),
+  );
+  const seenEntries = new Set<string>();
+  const dbInitRegex = /^\s*def\s+(init_db|initialize_db|create_tables|create_db|setup_db)\s*\(/m;
+
+  for (const entryFile of entryCandidates) {
+    if (seenEntries.has(entryFile)) continue;
+    seenEntries.add(entryFile);
+    const fullPath = path.join(buildContext, entryFile);
+    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) continue;
+
+    try {
+      const content = readTextNormalized(fullPath);
+      const match = content.match(dbInitRegex);
+      if (match?.[1]) {
+        const mod = entryFile.replace(/\.py$/i, "");
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(mod)) {
+          const funcName = match[1];
+          runLines.push(`RUN python -c "import ${mod}; ${mod}.${funcName}()"`);
+          notes.push(
+            `Auto-detected ${funcName}() in ${entryFile} — adding DB initialization step to Dockerfile`,
+          );
+          break;
+        }
+      }
+    } catch {
+      // Ignore unreadable Python entry files.
+    }
+  }
+
+  return { runLines, notes };
 }
 
 function findDjangoWsgiTarget(buildContext: string): string | null {
@@ -401,6 +457,7 @@ export function generateFrameworkDockerfile(buildContext: string): {
   framework: string;
   dockerfile: string;
   containerPort: number;
+  notes?: string[];
 } {
   const jsResult = detectJsOrTsStack(buildContext);
   if (jsResult) return jsResult;
@@ -437,6 +494,7 @@ export function generateFrameworkDockerfile(buildContext: string): {
     let label = "Python";
     let port = 8000;
     let cmd = `CMD ["python", "${appFirst}"]`;
+    let preferredEntry = appFirst;
     let isDjango = false;
     const extraInstalls: string[] = [];
 
@@ -457,18 +515,24 @@ export function generateFrameworkDockerfile(buildContext: string): {
         ["app.py", "streamlit_app.py", "main.py"].find((f) =>
           fs.existsSync(path.join(buildContext, f)),
         ) || appFirst;
+      preferredEntry = stFile;
       cmd = `CMD ["streamlit", "run", "${stFile}", "--server.address=0.0.0.0", "--server.port=8501"]`;
     } else if (depText.includes("fastapi") || depText.includes("uvicorn")) {
       label = "Python (FastAPI)";
+      preferredEntry = mainFirst;
       const mod = mainFirst.replace(/\.py$/i, "");
       extraInstalls.push("uvicorn");
       cmd = `CMD ["uvicorn", "${mod}:app", "--host", "0.0.0.0", "--port", "8000"]`;
     } else if (depText.includes("flask") || depText.includes("gunicorn")) {
       label = "Python (Flask)";
+      preferredEntry = appFirst;
       const mod = appFirst.replace(/\.py$/i, "");
       extraInstalls.push("gunicorn");
       cmd = `CMD ["gunicorn", "-b", "0.0.0.0:8000", "${mod}:app"]`;
     }
+
+    const dbInit = detectPythonDbInit(buildContext, preferredEntry);
+    const notes = [...dbInit.notes];
 
     const lines = ["FROM python:3.11-slim", "WORKDIR /app"];
     const uniqueExtras = [...new Set(extraInstalls)];
@@ -483,8 +547,15 @@ export function generateFrameworkDockerfile(buildContext: string): {
     if (hasPyproject && !hasReqTxt) {
       lines.push("RUN pip install --no-cache-dir .");
     }
+    for (const dbLine of dbInit.runLines) {
+      lines.push(dbLine);
+    }
     if (isDjango && hasManagePy) {
+      lines.push("RUN python manage.py migrate --noinput");
       lines.push("RUN python manage.py collectstatic --noinput || true");
+      notes.push(
+        "Auto-detected Django manage.py — adding database migration and collectstatic steps to Dockerfile",
+      );
     }
     lines.push(`EXPOSE ${port}`, cmd);
 
@@ -493,6 +564,7 @@ export function generateFrameworkDockerfile(buildContext: string): {
       framework: `Auto-detected (${label})`,
       containerPort: port,
       dockerfile: lines.join("\n"),
+      notes,
     };
   }
 
@@ -769,6 +841,7 @@ export async function resolveDeploymentDockerfile(options: {
       dockerfileContent: content,
       containerPort: port,
       portNote,
+      notes: [],
     };
   }
 
@@ -793,6 +866,7 @@ export async function resolveDeploymentDockerfile(options: {
       dockerfileContent: trimmedCustom,
       containerPort: port,
       portNote,
+      notes: [],
     };
   }
 
@@ -807,5 +881,6 @@ export async function resolveDeploymentDockerfile(options: {
     dockerfileContent: generated.dockerfile,
     containerPort: generated.containerPort,
     portNote: null,
+    notes: generated.notes || [],
   };
 }
