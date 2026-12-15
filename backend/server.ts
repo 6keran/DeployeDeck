@@ -14,7 +14,7 @@ import Docker from "dockerode";
 import Database from "better-sqlite3";
 import { simpleGit } from "simple-git";
 import { Server as SocketIOServer } from "socket.io";
-import { resolveDeploymentDockerfile } from "./auto-dockerfile";
+import { resolveAutoFallbackDockerfile, resolveDeploymentDockerfile } from "./auto-dockerfile";
 
 // Configuration
 
@@ -2358,25 +2358,35 @@ async function executeDeployment(deploymentId: number): Promise<void> {
 
     const buildOpts = deploymentBuildOptions.get(deploymentId) ?? { noCache: false };
     const noCache = buildOpts.noCache || !project.useBuildCache;
-    const buildContext = resolveWithin(workspace, project.rootDir || ".", "Root directory");
-    if (!fs.existsSync(buildContext) || !fs.statSync(buildContext).isDirectory()) {
+    const requestedBuildContext = resolveWithin(
+      workspace,
+      project.rootDir || ".",
+      "Root directory",
+    );
+    if (!fs.existsSync(requestedBuildContext) || !fs.statSync(requestedBuildContext).isDirectory()) {
       throw new Error(`Root directory "${project.rootDir}" was not found in the repository.`);
     }
     const requestedDockerfilePath = resolveWithin(
-      buildContext,
+      requestedBuildContext,
       project.dockerfilePath || "Dockerfile",
       "Dockerfile path",
     );
     const customDockerfileOverride = normalizeCustomDockerfile(project.customDockerfile);
     const resolution = await resolveDeploymentDockerfile({
-      buildContext,
+      buildContext: requestedBuildContext,
       requestedDockerfilePath,
       customDockerfile: customDockerfileOverride,
       configuredContainerPort: project.containerPort,
+      configuredRootDir: project.rootDir || ".",
     });
-    const dockerfileFull = resolution.dockerfilePath;
-    const effectiveContainerPort = resolution.containerPort;
-    const detectedFramework = resolution.detectedFramework;
+    let buildContext = resolution.buildContext;
+    let dockerfileFull = resolution.dockerfilePath;
+    let effectiveContainerPort = resolution.containerPort;
+    let detectedFramework = resolution.detectedFramework;
+
+    for (const note of resolution.notes) {
+      log(note.includes("incompatible") ? "warning" : "info", note);
+    }
 
     if (resolution.source === "repository") {
       log(
@@ -2394,11 +2404,8 @@ async function executeDeployment(deploymentId: number): Promise<void> {
     } else {
       log(
         "info",
-        `No Dockerfile found — auto-detected: ${resolution.label} (Container Port: ${effectiveContainerPort})`,
+        `Auto-Dockerfile active: ${resolution.label} (Container Port: ${effectiveContainerPort})`,
       );
-      for (const note of resolution.notes) {
-        log("info", note);
-      }
       for (const dfLine of resolution.dockerfileContent.split("\n")) {
         log("info", `  ${dfLine || " "}`);
       }
@@ -2423,13 +2430,15 @@ async function executeDeployment(deploymentId: number): Promise<void> {
     }
 
     log("info", "==> [4/7] Building Docker image");
-    if (projectEnvVars.length > 0) {
+    const resolvedWorkspace = workspace;
+    const writeBuildEnvFiles = async (targetCtx: string) => {
+      if (projectEnvVars.length === 0) return;
       const envContent = formatDotEnvLocal(projectEnvVars);
-      const buildEnvPath = path.join(buildContext, ".env.local");
+      const buildEnvPath = path.join(targetCtx, ".env.local");
       await fsp.writeFile(buildEnvPath, envContent, { encoding: "utf8", mode: 0o600 });
       await fsp.chmod(buildEnvPath, 0o600).catch(() => undefined);
-      if (buildContext !== workspace) {
-        const rootEnvPath = path.join(workspace, ".env.local");
+      if (targetCtx !== resolvedWorkspace) {
+        const rootEnvPath = path.join(resolvedWorkspace, ".env.local");
         await fsp.writeFile(rootEnvPath, envContent, { encoding: "utf8", mode: 0o600 });
         await fsp.chmod(rootEnvPath, 0o600).catch(() => undefined);
       }
@@ -2437,32 +2446,69 @@ async function executeDeployment(deploymentId: number): Promise<void> {
         "info",
         `Prepared ${projectEnvVars.length} environment variable(s) in .env.local for build.`,
       );
-    }
+    };
+    await writeBuildEnvFiles(buildContext);
+
     const image = deployment.image || `${project.imageBase}:v${deploymentId}`;
-    const buildArgs = [
-      "build",
-      ...(noCache ? ["--no-cache"] : []),
-      "-f",
-      dockerfileFull,
-      "-t",
-      image,
-      ".",
-    ];
-    log("info", `docker build ${noCache ? "--no-cache " : ""}-t ${image} .`);
-    await runStreamingCommand("docker", buildArgs, {
-      cwd: buildContext,
-      log,
-      env: dockerCliEnv(),
-    });
+    const runDockerBuild = async (targetCtx: string, targetDockerfile: string) => {
+      const buildArgs = [
+        "build",
+        ...(noCache ? ["--no-cache"] : []),
+        "-f",
+        targetDockerfile,
+        "-t",
+        image,
+        ".",
+      ];
+      log("info", `docker build ${noCache ? "--no-cache " : ""}-t ${image} .`);
+      await runStreamingCommand("docker", buildArgs, {
+        cwd: targetCtx,
+        log,
+        env: dockerCliEnv(),
+      });
+      await docker.getImage(image).inspect();
+    };
 
     try {
-      await docker.getImage(image).inspect();
-      log("success", `Docker image built: ${image}`);
-    } catch (error) {
-      throw new Error(
-        `Docker build reported success but image ${image} was not found: ${dockerErrorMessage(error)}`,
-      );
+      await runDockerBuild(buildContext, dockerfileFull);
+    } catch (buildError) {
+      if (resolution.source === "repository") {
+        log(
+          "warning",
+          `Repository Dockerfile build failed (${errorMessage(buildError)}) — retrying once with Auto-Dockerfile fallback.`,
+        );
+        const fallback = await resolveAutoFallbackDockerfile({
+          buildContext,
+          configuredRootDir: project.rootDir || ".",
+        });
+        if (fallback.buildContext !== buildContext) {
+          buildContext = fallback.buildContext;
+          await writeBuildEnvFiles(buildContext);
+        }
+        dockerfileFull = fallback.dockerfilePath;
+        effectiveContainerPort = fallback.containerPort;
+        detectedFramework = fallback.detectedFramework;
+        for (const note of fallback.notes) {
+          log("info", note);
+        }
+        log(
+          "info",
+          `Fallback Auto-Dockerfile generated: ${fallback.label} (Container Port: ${effectiveContainerPort})`,
+        );
+        for (const dfLine of fallback.dockerfileContent.split("\n")) {
+          log("info", `  ${dfLine || " "}`);
+        }
+        db.prepare(
+          "UPDATE projects SET framework = ?, detected_framework = ?, container_port = ? WHERE id = ?",
+        ).run(detectedFramework, detectedFramework, effectiveContainerPort, project.id);
+
+        await runDockerBuild(buildContext, dockerfileFull);
+      } else {
+        throw buildError;
+      }
     }
+
+    log("success", `Docker image built: ${image}`);
 
     log("info", "==> [5/7] Pushing image");
     if (project.dockerImage) {

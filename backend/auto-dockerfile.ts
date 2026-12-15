@@ -6,11 +6,188 @@ export interface DockerfileResolution {
   source: "repository" | "custom" | "auto-detected";
   label: string;
   detectedFramework: string;
+  buildContext: string;
   dockerfilePath: string;
   dockerfileContent: string;
   containerPort: number;
   portNote: string | null;
   notes: string[];
+}
+
+export interface DockerfileValidationResult {
+  valid: boolean;
+  missingFiles: string[];
+  reason: string | null;
+}
+
+export function validateRepositoryDockerfile(
+  buildContext: string,
+  dockerfileContent: string,
+): DockerfileValidationResult {
+  const missingSet = new Set<string>();
+  const normalizedLines = dockerfileContent
+    .replace(/\\\r?\n/g, " ")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+
+  let rootEntries: string[] = [];
+  try {
+    rootEntries = fs.readdirSync(buildContext);
+  } catch {
+    rootEntries = [];
+  }
+
+  const copySources = normalizedLines
+    .filter((line) => /^COPY\s+/i.test(line))
+    .map((line) => line.replace(/^COPY\s+(?:--from=[^\s]+\s+)?/i, ""));
+
+  const hasSubdirPackageCopy = copySources.some((args) => {
+    const match = args.match(/([^\s]+\/package[^\s]*\.json)/i);
+    if (!match?.[1]) return false;
+    const subDir = path.dirname(match[1]);
+    return fs.existsSync(path.join(buildContext, subDir, "package.json"));
+  });
+
+  const hasPackageJson =
+    fs.existsSync(path.join(buildContext, "package.json")) || hasSubdirPackageCopy;
+  const hasRequirementsTxt = rootEntries.some((f) => f.toLowerCase() === "requirements.txt");
+
+  for (const line of normalizedLines) {
+    if (
+      /\b(?:npm\s+(?:install|ci)|yarn(?:\s+install|\s+add|\s*$|\s+--)|pnpm\s+(?:install|i))\b/i.test(
+        line,
+      ) &&
+      !hasPackageJson
+    ) {
+      missingSet.add("package.json");
+    }
+
+    const pipMatch = line.match(
+      /\bpip3?\s+install\b.*?(?:-r|--requirement)\s+([^\s"'\\]+)/i,
+    );
+    if (pipMatch?.[1]) {
+      const reqTarget = pipMatch[1].trim();
+      const targetExists =
+        reqTarget.toLowerCase() === "requirements.txt"
+          ? hasRequirementsTxt
+          : fs.existsSync(path.join(buildContext, reqTarget));
+      if (!targetExists) {
+        missingSet.add(
+          path.basename(reqTarget).toLowerCase() === "requirements.txt"
+            ? "requirements.txt"
+            : reqTarget,
+        );
+      }
+    }
+  }
+
+  const missingFiles = [...missingSet];
+  return {
+    valid: missingFiles.length === 0,
+    missingFiles,
+    reason:
+      missingFiles.length > 0
+        ? `Repository Dockerfile appears incompatible (missing ${missingFiles.join("/")}) — falling back to Auto-Dockerfile detection.`
+        : null,
+  };
+}
+
+export function hasRootProjectFiles(dir: string): boolean {
+  let entries: string[] = [];
+  try {
+    entries = fs.readdirSync(dir);
+  } catch {
+    return false;
+  }
+
+  const knownFiles = new Set([
+    "package.json",
+    "requirements.txt",
+    "pyproject.toml",
+    "index.html",
+    "go.mod",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "cargo.toml",
+    "gemfile",
+    "composer.json",
+    "mix.exs",
+    "deno.json",
+    "deno.jsonc",
+    "manage.py",
+    "artisan",
+    "server.js",
+    "index.js",
+    "app.js",
+  ]);
+
+  return entries.some((entry) => {
+    const lower = entry.toLowerCase();
+    if (knownFiles.has(lower)) return true;
+    return (
+      lower.endsWith(".py") ||
+      lower.endsWith(".php") ||
+      lower.endsWith(".html") ||
+      lower.endsWith(".csproj") ||
+      lower.endsWith(".sln")
+    );
+  });
+}
+
+export function detectProjectSubfolder(
+  rootContext: string,
+): { subfolderPath: string; relativeName: string } | null {
+  let dirents: fs.Dirent[] = [];
+  try {
+    dirents = fs.readdirSync(rootContext, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+
+  const ignored = new Set(["node_modules", "__pycache__", "dist", "build", "target", "vendor"]);
+  const subdirs = dirents
+    .filter((d) => d.isDirectory() && !d.name.startsWith(".") && !ignored.has(d.name.toLowerCase()))
+    .map((d) => d.name);
+
+  const preferredOrder = ["frontend", "client", "app", "web", "src"];
+  const orderedDirs: string[] = [];
+  for (const pref of preferredOrder) {
+    const match = subdirs.find((name) => name.toLowerCase() === pref);
+    if (match) orderedDirs.push(match);
+  }
+  for (const name of subdirs) {
+    if (!orderedDirs.includes(name)) orderedDirs.push(name);
+  }
+
+  for (const dirName of orderedDirs) {
+    const full = path.join(rootContext, dirName);
+    let children: string[] = [];
+    try {
+      children = fs.readdirSync(full);
+    } catch {
+      continue;
+    }
+    const hasCoreManifest = children.some((file) => {
+      const lower = file.toLowerCase();
+      return (
+        lower === "package.json" ||
+        lower === "requirements.txt" ||
+        lower === "index.html" ||
+        lower === "pyproject.toml" ||
+        lower === "manage.py" ||
+        lower === "go.mod" ||
+        lower === "pom.xml" ||
+        lower === "composer.json"
+      );
+    });
+    if (hasCoreManifest) {
+      return { subfolderPath: full, relativeName: dirName };
+    }
+  }
+
+  return null;
 }
 
 export function findDockerfileCaseInsensitive(targetPath: string): string | null {
@@ -809,19 +986,106 @@ export function generateFrameworkDockerfile(buildContext: string): {
   );
 }
 
+export async function resolveAutoFallbackDockerfile(options: {
+  buildContext: string;
+  dockerfileName?: string;
+  configuredRootDir?: string;
+}): Promise<DockerfileResolution> {
+  const { buildContext, dockerfileName = "Dockerfile", configuredRootDir = "." } = options;
+  const isDefaultRoot = !configuredRootDir.trim() || configuredRootDir.trim() === ".";
+  let targetContext = buildContext;
+  const prefixNotes: string[] = [];
+
+  if (isDefaultRoot && !hasRootProjectFiles(targetContext)) {
+    const sub = detectProjectSubfolder(targetContext);
+    if (sub) {
+      targetContext = sub.subfolderPath;
+      prefixNotes.push(
+        `No root project files found — auto-detected subfolder: ./${sub.relativeName}`,
+      );
+    }
+  }
+
+  const targetDockerfilePath = path.join(targetContext, dockerfileName);
+  const generated = generateFrameworkDockerfile(targetContext);
+  await fsp.writeFile(targetDockerfilePath, `${generated.dockerfile}\n`, "utf8");
+  return {
+    source: "auto-detected",
+    label: generated.label,
+    detectedFramework: generated.framework,
+    buildContext: targetContext,
+    dockerfilePath: targetDockerfilePath,
+    dockerfileContent: generated.dockerfile,
+    containerPort: generated.containerPort,
+    portNote: null,
+    notes: [...prefixNotes, ...(generated.notes || [])],
+  };
+}
+
 export async function resolveDeploymentDockerfile(options: {
   buildContext: string;
   requestedDockerfilePath: string;
   customDockerfile: string | null;
   configuredContainerPort: number;
+  configuredRootDir?: string;
 }): Promise<DockerfileResolution> {
-  const { buildContext, requestedDockerfilePath, customDockerfile, configuredContainerPort } =
-    options;
+  const {
+    buildContext,
+    requestedDockerfilePath,
+    customDockerfile,
+    configuredContainerPort,
+    configuredRootDir = ".",
+  } = options;
+  const trimmedCustom = (customDockerfile || "").replace(/\r\n/g, "\n").trim();
+  const isDefaultRoot = !configuredRootDir.trim() || configuredRootDir.trim() === ".";
+  const dockerfileBasename = path.basename(requestedDockerfilePath) || "Dockerfile";
+
+  let effectiveContext = buildContext;
+  let effectiveDockerfilePath = requestedDockerfilePath;
+  const prefixNotes: string[] = [];
+
+  // Auto-Subfolder Detection when default root lacks manifest files and has no root Dockerfile
+  const rootExistingDockerfile = findDockerfileCaseInsensitive(effectiveDockerfilePath);
+  if (
+    isDefaultRoot &&
+    !rootExistingDockerfile &&
+    !trimmedCustom &&
+    !hasRootProjectFiles(effectiveContext)
+  ) {
+    const sub = detectProjectSubfolder(effectiveContext);
+    if (sub) {
+      effectiveContext = sub.subfolderPath;
+      effectiveDockerfilePath = path.join(effectiveContext, dockerfileBasename);
+      prefixNotes.push(
+        `No project files found in repo root — auto-detected build folder: ./${sub.relativeName}`,
+      );
+    }
+  }
 
   // Priority 1: Existing Dockerfile in repository (case-insensitive)
-  const existing = findDockerfileCaseInsensitive(requestedDockerfilePath);
+  const existing = findDockerfileCaseInsensitive(effectiveDockerfilePath);
   if (existing) {
     const content = await fsp.readFile(existing, "utf8");
+    if (!trimmedCustom) {
+      const validation = validateRepositoryDockerfile(effectiveContext, content);
+      if (!validation.valid) {
+        const fallback = await resolveAutoFallbackDockerfile({
+          buildContext: effectiveContext,
+          dockerfileName: "Dockerfile",
+          configuredRootDir: effectiveContext === buildContext ? configuredRootDir : ".",
+        });
+        return {
+          ...fallback,
+          notes: [
+            ...prefixNotes,
+            validation.reason ||
+              "Repository Dockerfile appears incompatible — falling back to Auto-Dockerfile detection.",
+            ...fallback.notes,
+          ],
+        };
+      }
+    }
+
     const parsed = detectContainerPortFromDockerfile(content);
     let port = configuredContainerPort;
     let portNote: string | null = null;
@@ -837,18 +1101,18 @@ export async function resolveDeploymentDockerfile(options: {
       source: "repository",
       label: "Dockerfile",
       detectedFramework: "Dockerfile",
+      buildContext: effectiveContext,
       dockerfilePath: existing,
       dockerfileContent: content,
       containerPort: port,
       portNote,
-      notes: [],
+      notes: prefixNotes,
     };
   }
 
   // Priority 2: Custom Dockerfile saved in SQLite
-  const trimmedCustom = (customDockerfile || "").replace(/\r\n/g, "\n").trim();
   if (trimmedCustom) {
-    await fsp.writeFile(requestedDockerfilePath, `${trimmedCustom}\n`, "utf8");
+    await fsp.writeFile(effectiveDockerfilePath, `${trimmedCustom}\n`, "utf8");
     const parsed = detectContainerPortFromDockerfile(trimmedCustom);
     let port = configuredContainerPort;
     let portNote: string | null = null;
@@ -862,25 +1126,27 @@ export async function resolveDeploymentDockerfile(options: {
       source: "custom",
       label: "Custom Dockerfile",
       detectedFramework: "Custom Dockerfile",
-      dockerfilePath: requestedDockerfilePath,
+      buildContext: effectiveContext,
+      dockerfilePath: effectiveDockerfilePath,
       dockerfileContent: trimmedCustom,
       containerPort: port,
       portNote,
-      notes: [],
+      notes: prefixNotes,
     };
   }
 
   // Priority 3: Universal Auto-Detector
-  const generated = generateFrameworkDockerfile(buildContext);
-  await fsp.writeFile(requestedDockerfilePath, `${generated.dockerfile}\n`, "utf8");
+  const generated = generateFrameworkDockerfile(effectiveContext);
+  await fsp.writeFile(effectiveDockerfilePath, `${generated.dockerfile}\n`, "utf8");
   return {
     source: "auto-detected",
     label: generated.label,
     detectedFramework: generated.framework,
-    dockerfilePath: requestedDockerfilePath,
+    buildContext: effectiveContext,
+    dockerfilePath: effectiveDockerfilePath,
     dockerfileContent: generated.dockerfile,
     containerPort: generated.containerPort,
     portNote: null,
-    notes: generated.notes || [],
+    notes: [...prefixNotes, ...(generated.notes || [])],
   };
 }
