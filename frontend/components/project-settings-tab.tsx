@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { api, getApiBase } from "@/lib/api";
 import type { DomainVerifyResponse, Project, ProjectDomain } from "@/lib/types";
+import DockerfileTemplatePicker from "./dockerfile-template-picker";
 import { Modal } from "./modal";
 import NotificationWebhooksPanel from "./notification-webhooks-panel";
 import { useToast } from "./toast-provider";
@@ -51,7 +52,9 @@ export default function ProjectSettingsTab({
   const [healthCheckTimeout, setHealthCheckTimeout] = useState(
     String(project.healthCheckTimeout || 30),
   );
+  const [customDockerfile, setCustomDockerfile] = useState(project.customDockerfile || "");
   const [saving, setSaving] = useState(false);
+  const [savingOverride, setSavingOverride] = useState(false);
 
   // Webhook secret
   const [showSecret, setShowSecret] = useState(false);
@@ -88,6 +91,7 @@ export default function ProjectSettingsTab({
     setUseBuildCache(project.useBuildCache);
     setHealthCheckPath(project.healthCheckPath || "/");
     setHealthCheckTimeout(String(project.healthCheckTimeout || 30));
+    setCustomDockerfile(project.customDockerfile || "");
   }, [project]);
 
   const loadDomains = useCallback(async () => {
@@ -123,6 +127,7 @@ export default function ProjectSettingsTab({
         useBuildCache,
         healthCheckPath: healthCheckPath.trim() || "/",
         healthCheckTimeout: Number(healthCheckTimeout) || 30,
+        customDockerfile: customDockerfile.trim() ? customDockerfile.trim() : null,
       });
       onUpdated(updated);
       pushToast({
@@ -138,6 +143,32 @@ export default function ProjectSettingsTab({
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const saveDockerfileOverride = async () => {
+    setSavingOverride(true);
+    try {
+      const updated = await api.updateProject(project.id, {
+        containerPort: Number(containerPort) || project.containerPort,
+        customDockerfile: customDockerfile.trim() ? customDockerfile.trim() : null,
+      });
+      onUpdated(updated);
+      pushToast({
+        type: "success",
+        title: updated.customDockerfile
+          ? "Custom Dockerfile override saved"
+          : "Reverted to Auto-Detect",
+        message: "Redeploy to build using the updated Dockerfile configuration.",
+      });
+    } catch (err) {
+      pushToast({
+        type: "error",
+        title: "Could not save Dockerfile override",
+        message: err instanceof Error ? err.message : "Validation error.",
+      });
+    } finally {
+      setSavingOverride(false);
     }
   };
 
@@ -410,6 +441,17 @@ export default function ProjectSettingsTab({
                 <span>Use Docker build cache</span>
               </label>
             </div>
+          </div>
+
+          <div className="border-t border-line pt-4">
+            <DockerfileTemplatePicker
+              customDockerfile={customDockerfile}
+              onChangeCustomDockerfile={setCustomDockerfile}
+              onSuggestedPort={(suggestedPort) => setContainerPort(String(suggestedPort))}
+              onSaveOverride={() => void saveDockerfileOverride()}
+              savingOverride={savingOverride}
+              disabled={saving || savingOverride}
+            />
           </div>
 
           <div className="flex justify-end border-t border-line pt-3">

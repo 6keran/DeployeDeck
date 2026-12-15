@@ -14,6 +14,7 @@ import Docker from "dockerode";
 import Database from "better-sqlite3";
 import { simpleGit } from "simple-git";
 import { Server as SocketIOServer } from "socket.io";
+import { resolveDeploymentDockerfile } from "./auto-dockerfile";
 
 // Configuration
 
@@ -178,8 +179,10 @@ ensureColumn("projects", "restart_policy", "TEXT NOT NULL DEFAULT 'unless-stoppe
 ensureColumn("projects", "use_build_cache", "INTEGER NOT NULL DEFAULT 1");
 ensureColumn("projects", "webhook_secret", "TEXT");
 ensureColumn("projects", "framework", "TEXT");
+ensureColumn("projects", "detected_framework", "TEXT");
 ensureColumn("projects", "health_check_path", "TEXT NOT NULL DEFAULT '/'");
 ensureColumn("projects", "health_check_timeout", "INTEGER NOT NULL DEFAULT 30");
+ensureColumn("projects", "custom_dockerfile", "TEXT");
 
 const missingSecretProjects = db
   .prepare("SELECT id FROM projects WHERE webhook_secret IS NULL OR webhook_secret = ''")
@@ -444,8 +447,10 @@ interface ProjectRecord {
   useBuildCache: boolean;
   webhookSecret: string | null;
   framework: string | null;
+  detectedFramework: string | null;
   healthCheckPath: string;
   healthCheckTimeout: number;
+  customDockerfile: string | null;
   imageBase: string;
   currentDeploymentId: number | null;
   createdAt: string;
@@ -560,6 +565,7 @@ interface CreateProjectInput {
   webhookSecret: string;
   healthCheckPath: string;
   healthCheckTimeout: number;
+  customDockerfile: string | null;
   imageBase: string;
 }
 
@@ -781,6 +787,16 @@ function resolveWithin(baseDir: string, relativePath: string, label: string): st
   return resolvedTarget;
 }
 
+function normalizeCustomDockerfile(input: unknown): string | null {
+  if (input === undefined || input === null) return null;
+  const normalized = String(input).replace(/\r\n/g, "\n").trim();
+  if (!normalized) return null;
+  if (normalized.length > 32_000) {
+    throw new HttpError(400, "Custom Dockerfile must be 32,000 characters or fewer.");
+  }
+  return normalized;
+}
+
 function toImageBase(name: string): string {
   const base = name
     .toLowerCase()
@@ -823,8 +839,10 @@ const PROJECT_SELECT = `
     p.use_build_cache AS useBuildCacheRaw,
     p.webhook_secret AS webhookSecret,
     p.framework,
+    p.detected_framework AS detectedFramework,
     p.health_check_path AS healthCheckPath,
     p.health_check_timeout AS healthCheckTimeout,
+    p.custom_dockerfile AS customDockerfile,
     p.image_base AS imageBase,
     p.current_deployment_id AS currentDeploymentId,
     p.created_at AS createdAt,
@@ -851,9 +869,11 @@ function hydrateProjectRow(row: RawProjectRow): ProjectRecord {
     restartPolicy: rest.restartPolicy || "unless-stopped",
     hostPort: rest.hostPort ?? null,
     webhookSecret: rest.webhookSecret ?? null,
-    framework: rest.framework ?? null,
+    framework: rest.detectedFramework ?? rest.framework ?? null,
+    detectedFramework: rest.detectedFramework ?? rest.framework ?? null,
     healthCheckPath: rest.healthCheckPath || "/",
     healthCheckTimeout: Number(rest.healthCheckTimeout) || 30,
+    customDockerfile: rest.customDockerfile ?? null,
     useBuildCache: useBuildCacheRaw === undefined || useBuildCacheRaw === null ? true : Boolean(useBuildCacheRaw),
   };
 }
@@ -1636,270 +1656,6 @@ function dispatchNotificationWebhooks(
   }
 }
 
-function findDockerfileCaseInsensitive(targetPath: string): string | null {
-  if (fs.existsSync(targetPath) && fs.statSync(targetPath).isFile()) {
-    return targetPath;
-  }
-  const dir = path.dirname(targetPath);
-  const desired = path.basename(targetPath).toLowerCase();
-  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
-    return null;
-  }
-  for (const entry of fs.readdirSync(dir)) {
-    if (entry.toLowerCase() === desired) {
-      const candidate = path.join(dir, entry);
-      try {
-        if (fs.statSync(candidate).isFile()) {
-          return candidate;
-        }
-      } catch {
-        // Ignore unreadable entries.
-      }
-    }
-  }
-  return null;
-}
-
-function buildFrameworkDockerfile(
-  buildContext: string,
-): { label: string; framework: string; dockerfile: string; effectiveContainerPort: number } {
-  const pkgPath = path.join(buildContext, "package.json");
-  const hasPkg = fs.existsSync(pkgPath);
-
-  if (hasPkg) {
-    let pkg: {
-      dependencies?: Record<string, string>;
-      devDependencies?: Record<string, string>;
-      scripts?: Record<string, string>;
-    } = {};
-    try {
-      pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as typeof pkg;
-    } catch {
-      pkg = {};
-    }
-    const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-
-    if (deps.next) {
-      return {
-        label: "Next.js",
-        framework: "Auto-detected (Next.js)",
-        effectiveContainerPort: 3000,
-        dockerfile: [
-          "FROM node:22-alpine",
-          "WORKDIR /app",
-          "COPY package*.json ./",
-          "RUN npm ci || npm install",
-          "COPY . .",
-          "RUN npm run build",
-          "ENV PORT=3000",
-          "EXPOSE 3000",
-          'CMD ["npm", "start"]',
-        ].join("\n"),
-      };
-    }
-
-    if (deps.vite || deps["react-scripts"] || deps["@vue/cli-service"] || deps["@angular/cli"] || deps["@angular/core"]) {
-      const outDir = deps["react-scripts"] ? "build" : "dist";
-      const label = deps.vite
-        ? "Vite / React SPA"
-        : deps["react-scripts"]
-          ? "React SPA"
-          : deps["@angular/cli"] || deps["@angular/core"]
-            ? "Angular SPA"
-            : "Vue SPA";
-      return {
-        label,
-        framework: `Auto-detected (${label})`,
-        effectiveContainerPort: 80,
-        dockerfile: [
-          "FROM node:22-alpine AS builder",
-          "WORKDIR /app",
-          "COPY package*.json ./",
-          "RUN npm ci || npm install",
-          "COPY . .",
-          "RUN npm run build",
-          "",
-          "FROM nginx:alpine",
-          `COPY --from=builder /app/${outDir} /usr/share/nginx/html`,
-          "RUN printf 'server {\\n  listen 80;\\n  root /usr/share/nginx/html;\\n  index index.html;\\n  location / {\\n    try_files $uri $uri/ /index.html;\\n  }\\n}\\n' > /etc/nginx/conf.d/default.conf",
-          "EXPOSE 80",
-        ].join("\n"),
-      };
-    }
-
-    const hasServerFile =
-      fs.existsSync(path.join(buildContext, "server.js")) ||
-      fs.existsSync(path.join(buildContext, "index.js"));
-    if (pkg.scripts?.start || hasServerFile) {
-      const cmd = pkg.scripts?.start
-        ? 'CMD ["npm", "start"]'
-        : fs.existsSync(path.join(buildContext, "server.js"))
-          ? 'CMD ["node", "server.js"]'
-          : 'CMD ["node", "index.js"]';
-      return {
-        label: "Node.js / Express",
-        framework: "Auto-detected (Node.js)",
-        effectiveContainerPort: 3000,
-        dockerfile: [
-          "FROM node:22-alpine",
-          "WORKDIR /app",
-          "COPY package*.json ./",
-          "RUN npm ci --omit=dev || npm install --omit=dev",
-          "COPY . .",
-          "ENV PORT=3000",
-          "EXPOSE 3000",
-          cmd,
-        ].join("\n"),
-      };
-    }
-  } else if (
-    fs.existsSync(path.join(buildContext, "server.js")) ||
-    fs.existsSync(path.join(buildContext, "index.js"))
-  ) {
-    const entry = fs.existsSync(path.join(buildContext, "server.js")) ? "server.js" : "index.js";
-    return {
-      label: "Node.js / Express",
-      framework: "Auto-detected (Node.js)",
-      effectiveContainerPort: 3000,
-      dockerfile: [
-        "FROM node:22-alpine",
-        "WORKDIR /app",
-        "COPY . .",
-        "ENV PORT=3000",
-        "EXPOSE 3000",
-        `CMD ["node", "${entry}"]`,
-      ].join("\n"),
-    };
-  }
-
-  const reqTxtPath = path.join(buildContext, "requirements.txt");
-  const pyprojectPath = path.join(buildContext, "pyproject.toml");
-  const hasReqTxt = fs.existsSync(reqTxtPath);
-  const hasPyproject = fs.existsSync(pyprojectPath);
-  if (hasReqTxt || hasPyproject) {
-    const depText = [
-      hasReqTxt ? fs.readFileSync(reqTxtPath, "utf8") : "",
-      hasPyproject ? fs.readFileSync(pyprojectPath, "utf8") : "",
-    ]
-      .join("\n")
-      .toLowerCase();
-
-    const hasMainPy = fs.existsSync(path.join(buildContext, "main.py"));
-    const hasAppPy = fs.existsSync(path.join(buildContext, "app.py"));
-    const hasManagePy = fs.existsSync(path.join(buildContext, "manage.py"));
-    const moduleName = hasMainPy ? "main" : hasAppPy ? "app" : "main";
-
-    let label = "Python";
-    let cmd = hasAppPy ? 'CMD ["python", "app.py"]' : 'CMD ["python", "main.py"]';
-    const extraInstalls: string[] = [];
-
-    if (depText.includes("fastapi") || depText.includes("uvicorn")) {
-      label = "Python (FastAPI)";
-      if (!depText.includes("uvicorn")) extraInstalls.push("uvicorn");
-      cmd = `CMD ["uvicorn", "${moduleName}:app", "--host", "0.0.0.0", "--port", "8000"]`;
-    } else if (depText.includes("django") || hasManagePy) {
-      label = "Python (Django)";
-      cmd = 'CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]';
-    } else if (depText.includes("flask") || depText.includes("gunicorn")) {
-      label = "Python (Flask)";
-      if (depText.includes("gunicorn")) {
-        const wsgiTarget = `${hasAppPy ? "app" : moduleName}:app`;
-        cmd = `CMD ["gunicorn", "--bind", "0.0.0.0:8000", "${wsgiTarget}"]`;
-      } else {
-        if (!depText.includes("gunicorn")) extraInstalls.push("gunicorn");
-        const wsgiTarget = `${hasAppPy ? "app" : moduleName}:app`;
-        cmd = `CMD ["gunicorn", "--bind", "0.0.0.0:8000", "${wsgiTarget}"]`;
-      }
-    }
-
-    const lines = ["FROM python:3.11-slim", "WORKDIR /app"];
-    if (hasReqTxt) {
-      lines.push("COPY requirements*.txt ./");
-      lines.push("RUN pip install --no-cache-dir -r requirements.txt");
-    }
-    lines.push("COPY . .");
-    if (hasPyproject && !hasReqTxt) {
-      lines.push("RUN pip install --no-cache-dir .");
-    }
-    if (extraInstalls.length > 0) {
-      lines.push(`RUN pip install --no-cache-dir ${extraInstalls.join(" ")}`);
-    }
-    lines.push("ENV PORT=8000", "EXPOSE 8000", cmd);
-
-    return {
-      label,
-      framework: `Auto-detected (${label})`,
-      effectiveContainerPort: 8000,
-      dockerfile: lines.join("\n"),
-    };
-  }
-
-  if (!hasPkg && fs.existsSync(path.join(buildContext, "index.html"))) {
-    return {
-      label: "Static HTML",
-      framework: "Auto-detected (Static HTML)",
-      effectiveContainerPort: 80,
-      dockerfile: ["FROM nginx:alpine", "COPY . /usr/share/nginx/html", "EXPOSE 80"].join("\n"),
-    };
-  }
-
-  throw new Error(
-    "No Dockerfile found and could not auto-detect project type. Supported project types: Next.js, Vite / React / Vue / Angular SPA, Node.js / Express, Python (FastAPI / Flask / Django), and Static HTML (index.html).",
-  );
-}
-
-function detectContainerPortFromDockerfile(content: string): {
-  port: number | null;
-  source: "expose" | "nginx" | "none";
-} {
-  let finalStageImage = "";
-  let finalStageExposePort: number | null = null;
-  let anyExposePort: number | null = null;
-
-  for (const rawLine of content.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-
-    const fromMatch = trimmed.match(/^FROM\s+(?:--platform=[^\s]+\s+)?([^\s]+)/i);
-    if (fromMatch) {
-      finalStageImage = fromMatch[1] || "";
-      finalStageExposePort = null;
-      continue;
-    }
-
-    const exposeMatch = trimmed.match(/^EXPOSE\s+(.+)$/i);
-    if (exposeMatch) {
-      const tokens = exposeMatch[1].trim().split(/\s+/);
-      for (const token of tokens) {
-        const portPart = token.split("/")[0];
-        if (/^\d+$/.test(portPart)) {
-          const parsed = Number(portPart);
-          if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
-            finalStageExposePort = parsed;
-            anyExposePort = parsed;
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  if (finalStageExposePort !== null) {
-    return { port: finalStageExposePort, source: "expose" };
-  }
-
-  const isNginx = /(?:^|\/)nginx(?::|@|$)/i.test(finalStageImage);
-  if (isNginx) {
-    return { port: 80, source: "nginx" };
-  }
-
-  if (anyExposePort !== null) {
-    return { port: anyExposePort, source: "expose" };
-  }
-
-  return { port: null, source: "none" };
-}
-
 function probeHttpStatus(hostPort: number, healthPath: string): Promise<number> {
   return new Promise((resolve, reject) => {
     const req = http.get(
@@ -2611,54 +2367,43 @@ async function executeDeployment(deploymentId: number): Promise<void> {
       project.dockerfilePath || "Dockerfile",
       "Dockerfile path",
     );
-    const existingDockerfile = findDockerfileCaseInsensitive(requestedDockerfilePath);
-    const dockerfileFull = existingDockerfile ?? requestedDockerfilePath;
-    let effectiveContainerPort = project.containerPort;
-    let detectedFramework = "Dockerfile";
+    const customDockerfileOverride = normalizeCustomDockerfile(project.customDockerfile);
+    const resolution = await resolveDeploymentDockerfile({
+      buildContext,
+      requestedDockerfilePath,
+      customDockerfile: customDockerfileOverride,
+      configuredContainerPort: project.containerPort,
+    });
+    const dockerfileFull = resolution.dockerfilePath;
+    const effectiveContainerPort = resolution.containerPort;
+    const detectedFramework = resolution.detectedFramework;
 
-    if (!existingDockerfile) {
-      const detected = buildFrameworkDockerfile(buildContext);
-      detectedFramework = detected.framework;
-      effectiveContainerPort = detected.effectiveContainerPort;
-      await fsp.writeFile(dockerfileFull, `${detected.dockerfile}\n`, "utf8");
-      log(
-        "info",
-        `No Dockerfile found — auto-detected ${detected.label}, generated Dockerfile (port ${effectiveContainerPort})`,
-      );
-      for (const dfLine of detected.dockerfile.split("\n")) {
-        log("info", `  ${dfLine || " "}`);
-      }
-    } else {
+    if (resolution.source === "repository") {
       log(
         "info",
         `Using repository Dockerfile (${path.relative(workspace, dockerfileFull).replace(/\\/g, "/")}).`,
       );
-      const dockerfileContent = await fsp.readFile(dockerfileFull, "utf8");
-      const detectedPort = detectContainerPortFromDockerfile(dockerfileContent);
-      if (
-        detectedPort.port !== null &&
-        (project.containerPort === 3000 || detectedPort.port !== 3000)
-      ) {
-        effectiveContainerPort = detectedPort.port;
-        log(
-          "info",
-          `Detected container port ${effectiveContainerPort} from Dockerfile${
-            detectedPort.source === "nginx" ? " (nginx base image)" : ""
-          }`,
-        );
-      } else if (detectedPort.port !== null) {
-        log(
-          "info",
-          `Dockerfile specifies port ${detectedPort.port}; keeping configured container port ${effectiveContainerPort}`,
-        );
+      if (resolution.portNote) {
+        log("info", resolution.portNote);
+      }
+    } else if (resolution.source === "custom") {
+      log("info", "No repository Dockerfile found — using saved custom Dockerfile override.");
+      if (resolution.portNote) {
+        log("info", resolution.portNote);
+      }
+    } else {
+      log(
+        "info",
+        `No Dockerfile found — auto-detected: ${resolution.label} (Container Port: ${effectiveContainerPort})`,
+      );
+      for (const dfLine of resolution.dockerfileContent.split("\n")) {
+        log("info", `  ${dfLine || " "}`);
       }
     }
 
-    db.prepare("UPDATE projects SET framework = ?, container_port = ? WHERE id = ?").run(
-      detectedFramework,
-      effectiveContainerPort,
-      project.id,
-    );
+    db.prepare(
+      "UPDATE projects SET framework = ?, detected_framework = ?, container_port = ? WHERE id = ?",
+    ).run(detectedFramework, detectedFramework, effectiveContainerPort, project.id);
 
     log("info", "==> [3/7] Running tests");
     if (project.testCommand?.trim()) {
@@ -3054,6 +2799,7 @@ app.post(
     const useBuildCache = body.useBuildCache === undefined ? true : Boolean(body.useBuildCache);
     const healthCheckPath = normalizeHealthCheckPath(body.healthCheckPath);
     const healthCheckTimeout = normalizeHealthCheckTimeout(body.healthCheckTimeout);
+    const customDockerfile = normalizeCustomDockerfile(body.customDockerfile);
     const webhookSecret = crypto.randomBytes(24).toString("hex");
 
     const envVars =
@@ -3081,14 +2827,15 @@ app.post(
       webhookSecret,
       healthCheckPath,
       healthCheckTimeout,
+      customDockerfile,
       imageBase: uniqueImageBase(name),
     };
 
     const result = db
       .prepare(
         `INSERT INTO projects
-          (name, repo_url, branch, test_command, docker_image, container_port, host_port, root_dir, dockerfile_path, restart_policy, use_build_cache, webhook_secret, health_check_path, health_check_timeout, image_base, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (name, repo_url, branch, test_command, docker_image, container_port, host_port, root_dir, dockerfile_path, restart_policy, use_build_cache, webhook_secret, health_check_path, health_check_timeout, custom_dockerfile, image_base, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
@@ -3105,6 +2852,7 @@ app.post(
         input.webhookSecret,
         input.healthCheckPath,
         input.healthCheckTimeout,
+        input.customDockerfile,
         input.imageBase,
         nowIso(),
       );
@@ -3186,12 +2934,16 @@ app.patch(
       body.healthCheckTimeout !== undefined
         ? normalizeHealthCheckTimeout(body.healthCheckTimeout)
         : current.healthCheckTimeout;
+    const customDockerfile =
+      body.customDockerfile !== undefined
+        ? normalizeCustomDockerfile(body.customDockerfile)
+        : current.customDockerfile;
 
     db.prepare(
       `UPDATE projects
        SET name = ?, branch = ?, root_dir = ?, dockerfile_path = ?,
            container_port = ?, host_port = ?, test_command = ?, docker_image = ?,
-           restart_policy = ?, use_build_cache = ?, health_check_path = ?, health_check_timeout = ?
+           restart_policy = ?, use_build_cache = ?, health_check_path = ?, health_check_timeout = ?, custom_dockerfile = ?
        WHERE id = ?`,
     ).run(
       name,
@@ -3206,6 +2958,7 @@ app.patch(
       useBuildCache ? 1 : 0,
       healthCheckPath,
       healthCheckTimeout,
+      customDockerfile,
       id,
     );
 

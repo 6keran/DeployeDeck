@@ -14,6 +14,7 @@ import {
 import { api } from "@/lib/api";
 import type { CreateProjectPayload, Project } from "@/lib/types";
 import DockerfileGuide from "./dockerfile-guide";
+import DockerfileTemplatePicker from "./dockerfile-template-picker";
 import EnvVarsEditor, {
   type EnvVarDraft,
   toEnvVarPayloads,
@@ -47,6 +48,7 @@ export default function AddProjectModal({
 }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [nameTouched, setNameTouched] = useState(false);
+  const [customDockerfile, setCustomDockerfile] = useState("");
   const [envRows, setEnvRows] = useState<EnvVarDraft[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,6 +58,7 @@ export default function AddProjectModal({
     if (!open) return;
     setForm(EMPTY_FORM);
     setNameTouched(false);
+    setCustomDockerfile("");
     setEnvRows([]);
     setError(null);
     setSubmitting(false);
@@ -109,6 +112,7 @@ export default function AddProjectModal({
       testCommand: form.testCommand.trim(),
       dockerImage: form.dockerImage.trim(),
       containerPort: port,
+      ...(customDockerfile.trim() ? { customDockerfile: customDockerfile.trim() } : {}),
       ...(envVars.length > 0 ? { envVars } : {}),
     };
 
@@ -244,6 +248,18 @@ export default function AddProjectModal({
           </section>
 
           <DockerfileGuide />
+
+          <section>
+            <DockerfileTemplatePicker
+              customDockerfile={customDockerfile}
+              onChangeCustomDockerfile={(next) => {
+                setError(null);
+                setCustomDockerfile(next);
+              }}
+              onSuggestedPort={(suggestedPort) => update("containerPort", String(suggestedPort))}
+              disabled={submitting}
+            />
+          </section>
 
           <section>
             <div className="mb-3 flex items-center gap-2">

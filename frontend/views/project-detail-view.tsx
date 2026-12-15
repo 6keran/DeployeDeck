@@ -359,10 +359,10 @@ export default function ProjectDetailView({
           </button>
 
           <div className="flex flex-wrap items-center gap-2">
-            {project.framework ? (
+            {(project.detectedFramework || project.framework) ? (
               <span className="chip">
                 <span className="text-dim">Framework:</span>
-                {project.framework}
+                {project.detectedFramework || project.framework}
               </span>
             ) : null}
             <StatusBadge
@@ -601,7 +601,9 @@ export default function ProjectDetailView({
                   {uptimeSec !== null ? formatUptime(uptimeSec) : "—"}
                 </dd>
                 <dt className="text-dim">Framework</dt>
-                <dd className="font-mono text-muted">{project.framework || "Dockerfile"}</dd>
+                <dd className="font-mono text-muted">
+                  {project.detectedFramework || project.framework || "Dockerfile"}
+                </dd>
               </dl>
             </section>
 

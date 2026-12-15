@@ -49,8 +49,10 @@ export interface Project {
   useBuildCache: boolean;
   webhookSecret: string | null;
   framework: string | null;
+  detectedFramework: string | null;
   healthCheckPath: string;
   healthCheckTimeout: number;
+  customDockerfile: string | null;
   imageBase: string;
   currentDeploymentId: number | null;
   createdAt: string;
@@ -166,6 +168,7 @@ export interface UpdateProjectPayload {
   useBuildCache?: boolean;
   healthCheckPath?: string;
   healthCheckTimeout?: number;
+  customDockerfile?: string | null;
 }
 
 export type DeploymentStatus = "queued" | "running" | "success" | "failed";
@@ -302,5 +305,6 @@ export interface CreateProjectPayload {
   testCommand: string;
   dockerImage: string;
   containerPort: number;
+  customDockerfile?: string | null;
   envVars?: EnvVar[];
 }

@@ -211,9 +211,9 @@ export default function ProjectRow({
               >
                 <ExternalLink className="h-3 w-3" />
               </a>
-              {project.framework ? (
+              {(project.detectedFramework || project.framework) ? (
                 <span className="rounded border border-line bg-raised px-1.5 py-0.5 font-mono text-[9.5px] text-muted">
-                  Framework: {project.framework}
+                  Framework: {project.detectedFramework || project.framework}
                 </span>
               ) : null}
             </div>
