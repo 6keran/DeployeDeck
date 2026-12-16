@@ -1657,36 +1657,57 @@ function runCaddySync(logFn?: LogFn): Promise<{ result: CaddySyncResult; baseDom
   caddySyncQueue = caddySyncQueue
     .catch(() => undefined)
     .then(async () => {
-      const baseDomain = await resolveBaseDomain();
-      const allProjects = db
-        .prepare("SELECT id, name, slug, image_base FROM projects")
-        .all() as Array<{ id: number; name: string; slug: string | null; image_base: string }>;
-      for (const row of allProjects) {
-        const cleanSlug = slugifyProjectName(row.slug || row.image_base || row.name);
-        const publicUrl = buildProjectPublicUrl(cleanSlug, baseDomain, ENABLE_HTTPS);
-        db.prepare("UPDATE projects SET slug = ?, public_url = ? WHERE id = ?").run(
-          cleanSlug,
-          publicUrl,
-          row.id,
-        );
-      }
+      try {
+        const baseDomain = await resolveBaseDomain();
+        const allProjects = db
+          .prepare("SELECT id, name, slug, image_base FROM projects")
+          .all() as Array<{ id: number; name: string; slug: string | null; image_base: string }>;
+        for (const row of allProjects) {
+          const cleanSlug = slugifyProjectName(row.slug || row.image_base || row.name);
+          const publicUrl = buildProjectPublicUrl(cleanSlug, baseDomain, ENABLE_HTTPS);
+          db.prepare("UPDATE projects SET slug = ?, public_url = ? WHERE id = ?").run(
+            cleanSlug,
+            publicUrl,
+            row.id,
+          );
+        }
 
-      const routes = await collectActiveCaddyRoutes();
-      const result = await syncCaddyRoutes({
-        baseDomain,
-        enableHttps: ENABLE_HTTPS,
-        portalPort: CADDY_PORTAL_PORT,
-        apiPort: PORT,
-        caddyAdminUrl: CADDY_ADMIN_URL,
-        caddyfilePath: CADDYFILE_PATH,
-        backupCaddyfilePath: path.join(DATA_DIR, "Caddyfile"),
-        routes,
-      });
+        const routes = await collectActiveCaddyRoutes();
+        const result = await syncCaddyRoutes({
+          baseDomain,
+          enableHttps: ENABLE_HTTPS,
+          portalPort: CADDY_PORTAL_PORT,
+          apiPort: PORT,
+          caddyAdminUrl: CADDY_ADMIN_URL,
+          caddyfilePath: CADDYFILE_PATH,
+          backupCaddyfilePath: path.join(DATA_DIR, "Caddyfile"),
+          routes,
+        });
 
-      if (logFn) {
-        logFn(result.ok ? "info" : "warning", `[caddy] ${result.message}`);
+        if (logFn) {
+          logFn(result.ok ? "info" : "warning", `[caddy] ${result.message}`);
+        } else if (!result.ok) {
+          console.warn(`[caddy] ${result.message}`);
+        }
+        return { result, baseDomain };
+      } catch (err) {
+        const msg = `Caddy route sync error: ${errorMessage(err)}`;
+        logFn?.("error", `[caddy] ${msg}`);
+        console.error(`[caddy] ${msg}`);
+        const fallbackDomain = cachedResolvedBaseDomain || CONFIGURED_BASE_DOMAIN || "127-0-0-1.sslip.io";
+        return {
+          result: {
+            ok: false,
+            method: "skipped",
+            baseDomain: fallbackDomain,
+            enableHttps: ENABLE_HTTPS,
+            caddyfilePath: CADDYFILE_PATH,
+            routeCount: 0,
+            message: msg,
+          },
+          baseDomain: fallbackDomain,
+        };
       }
-      return { result, baseDomain };
     });
 
   return caddySyncQueue;
@@ -2497,8 +2518,12 @@ async function executeDeployment(deploymentId: number): Promise<void> {
       `Docker daemon connected${dockerStatus.version ? ` (v${dockerStatus.version})` : ""}.`,
     );
 
+    const requestedBranch = (deployment.branch || "").trim();
     log("info", "==> [2/7] Cloning repository");
-    log("info", `Repository: ${project.repoUrl} (${deployment.branch})`);
+    log(
+      "info",
+      `Repository: ${project.repoUrl} (${requestedBranch ? `branch ${requestedBranch}` : "default branch"})`,
+    );
 
     const parsedRepo = normalizeGitHubUrl(project.repoUrl);
     if (!parsedRepo) throw new Error("The project has an invalid GitHub repository URL.");
@@ -2507,24 +2532,75 @@ async function executeDeployment(deploymentId: number): Promise<void> {
     await fsp.rm(workspace, { recursive: true, force: true });
     await fsp.mkdir(workspace, { recursive: true });
 
-    await runStreamingCommand(
-      "git",
-      [
-        "clone",
-        "--depth",
-        "1",
-        "--branch",
-        deployment.branch,
-        "--single-branch",
-        parsedRepo.repoUrl,
-        workspace,
-      ],
-      {
+    const cloneDefaultBranch = async () => {
+      await fsp.rm(workspace!, { recursive: true, force: true });
+      await fsp.mkdir(workspace!, { recursive: true });
+      await runStreamingCommand("git", ["clone", "--depth", "1", parsedRepo.repoUrl, workspace!], {
         cwd: WORKSPACES_DIR,
         log,
         env: { GIT_TERMINAL_PROMPT: "0" },
-      },
-    );
+      });
+    };
+
+    if (!requestedBranch) {
+      await cloneDefaultBranch();
+    } else {
+      try {
+        await runStreamingCommand(
+          "git",
+          [
+            "clone",
+            "--depth",
+            "1",
+            "--branch",
+            requestedBranch,
+            "--single-branch",
+            parsedRepo.repoUrl,
+            workspace,
+          ],
+          {
+            cwd: WORKSPACES_DIR,
+            log,
+            env: { GIT_TERMINAL_PROMPT: "0" },
+          },
+        );
+      } catch (cloneError) {
+        const cloneMsg = errorMessage(cloneError);
+        if (
+          /remote branch .* not found|could not find remote branch|did not match any file/i.test(
+            cloneMsg,
+          ) ||
+          requestedBranch === "main"
+        ) {
+          log(
+            "warning",
+            `Clone of branch "${requestedBranch}" failed (${cloneMsg}) — retrying with repository default branch.`,
+          );
+          await cloneDefaultBranch();
+          try {
+            const gitDefault = simpleGit({ baseDir: workspace });
+            const resolvedBranch = (await gitDefault.revparse(["--abbrev-ref", "HEAD"])).trim();
+            if (resolvedBranch && resolvedBranch !== "HEAD") {
+              log("info", `Checked out repository default branch "${resolvedBranch}".`);
+              db.prepare("UPDATE deployments SET branch = ? WHERE id = ?").run(
+                resolvedBranch,
+                deploymentId,
+              );
+              if (project.branch === requestedBranch) {
+                db.prepare("UPDATE projects SET branch = ? WHERE id = ?").run(
+                  resolvedBranch,
+                  project.id,
+                );
+              }
+            }
+          } catch {
+            // Keep existing branch metadata if revparse fails.
+          }
+        } else {
+          throw cloneError;
+        }
+      }
+    }
 
     let commitSha = deployment.commitSha;
     let commitMessage = deployment.commitMessage;

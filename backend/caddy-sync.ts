@@ -1,6 +1,6 @@
 import fsp from "fs/promises";
 import path from "path";
-import { execFile } from "child_process";
+import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 
 const execFileAsync = promisify(execFile);
@@ -77,6 +77,17 @@ export function buildManagedCaddyfile(options: {
 
   blocks.push(
     [
+      `${sitePrefix}${cleanDomain} {`,
+      `    reverse_proxy /api/* 127.0.0.1:${apiPort}`,
+      `    reverse_proxy /socket.io/* 127.0.0.1:${apiPort}`,
+      `    reverse_proxy /analytics.js 127.0.0.1:${apiPort}`,
+      `    reverse_proxy 127.0.0.1:${portalPort}`,
+      "}",
+    ].join("\n"),
+  );
+
+  blocks.push(
+    [
       `${sitePrefix}portal.${cleanDomain} {`,
       `    reverse_proxy /api/* 127.0.0.1:${apiPort}`,
       `    reverse_proxy /socket.io/* 127.0.0.1:${apiPort}`,
@@ -86,7 +97,10 @@ export function buildManagedCaddyfile(options: {
     ].join("\n"),
   );
 
-  const seenHosts = new Set<string>([`portal.${cleanDomain}`.toLowerCase()]);
+  const seenHosts = new Set<string>([
+    cleanDomain.toLowerCase(),
+    `portal.${cleanDomain}`.toLowerCase(),
+  ]);
 
   for (const route of routes) {
     if (!Number.isInteger(route.hostPort) || route.hostPort < 1 || route.hostPort > 65535) {
@@ -120,13 +134,41 @@ export function buildManagedCaddyfile(options: {
   return `${blocks.join("\n\n")}\n`;
 }
 
-async function tryWriteCaddyfile(targetPath: string, content: string): Promise<boolean> {
+async function tryWriteCaddyfile(
+  targetPath: string,
+  content: string,
+): Promise<{ ok: boolean; error: string | null }> {
   try {
     await fsp.mkdir(path.dirname(targetPath), { recursive: true });
     await fsp.writeFile(targetPath, content, "utf8");
-    return true;
-  } catch {
-    return false;
+    return { ok: true, error: null };
+  } catch (err) {
+    const directErr = err instanceof Error ? err.message : String(err);
+    if (process.platform !== "win32") {
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const child = spawn("sudo", ["-n", "tee", targetPath], {
+            stdio: ["pipe", "ignore", "pipe"],
+          });
+          let stderr = "";
+          child.stderr?.on("data", (chunk) => {
+            stderr += String(chunk);
+          });
+          child.on("error", reject);
+          child.on("close", (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(stderr.trim() || `sudo tee exited ${code}`));
+          });
+          child.stdin?.write(content);
+          child.stdin?.end();
+        });
+        return { ok: true, error: null };
+      } catch (sudoErr) {
+        const sudoMsg = sudoErr instanceof Error ? sudoErr.message : String(sudoErr);
+        return { ok: false, error: `${directErr} (sudo tee: ${sudoMsg})` };
+      }
+    }
+    return { ok: false, error: directErr };
   }
 }
 
@@ -163,16 +205,17 @@ export async function syncCaddyRoutes(options: {
     await tryWriteCaddyfile(backupCaddyfilePath, caddyfile);
   }
 
-  const wroteManagedFile = await tryWriteCaddyfile(caddyfilePath, caddyfile);
+  const writeResult = await tryWriteCaddyfile(caddyfilePath, caddyfile);
 
   // Method 1: Caddy Admin API (zero-downtime live reload without requiring sudo)
   const adminLoadUrl = `${caddyAdminUrl.replace(/\/+$/, "")}/load`;
+  let adminError: string | null = null;
   try {
     const response = await fetch(adminLoadUrl, {
       method: "POST",
       headers: { "Content-Type": "text/caddyfile" },
       body: caddyfile,
-      signal: AbortSignal.timeout(3_500),
+      signal: AbortSignal.timeout(4_000),
     });
     if (response.ok) {
       return {
@@ -182,15 +225,19 @@ export async function syncCaddyRoutes(options: {
         enableHttps,
         caddyfilePath,
         routeCount: routes.length,
-        message: `Caddy routes reloaded via Admin API (${routes.length} project route(s)).`,
+        message: writeResult.ok
+          ? `Caddy routes reloaded via Admin API (${routes.length} project route(s)).`
+          : `Caddy routes reloaded via Admin API (${routes.length} project route(s)); note ${caddyfilePath} write skipped (${writeResult.error}).`,
       };
     }
-  } catch {
-    // Fall back to systemctl reload on systems where Caddy Admin API is disabled or offline.
+    const errBody = await response.text().catch(() => "");
+    adminError = `HTTP ${response.status}${errBody ? `: ${errBody.trim().slice(0, 240)}` : ""}`;
+  } catch (err) {
+    adminError = err instanceof Error ? err.message : String(err);
   }
 
   // Method 2: systemctl reload caddy (when /etc/caddy/Caddyfile was updated on Linux)
-  if (wroteManagedFile && process.platform !== "win32") {
+  if (writeResult.ok && process.platform !== "win32") {
     try {
       await execFileAsync("sudo", ["-n", "systemctl", "reload", "caddy"], { timeout: 5_000 });
       return {
@@ -202,7 +249,8 @@ export async function syncCaddyRoutes(options: {
         routeCount: routes.length,
         message: `Caddyfile updated at ${caddyfilePath} and reloaded via systemctl.`,
       };
-    } catch {
+    } catch (reloadErr) {
+      const reloadMsg = reloadErr instanceof Error ? reloadErr.message : String(reloadErr);
       return {
         ok: false,
         method: "file-only",
@@ -210,20 +258,20 @@ export async function syncCaddyRoutes(options: {
         enableHttps,
         caddyfilePath,
         routeCount: routes.length,
-        message: `Wrote ${caddyfilePath}, but Caddy reload skipped (Admin API unreachable and systemctl reload unavailable).`,
+        message: `Wrote ${caddyfilePath}, but Caddy reload failed (Admin API: ${adminError}; systemctl: ${reloadMsg}).`,
       };
     }
   }
 
   return {
     ok: false,
-    method: "skipped",
+    method: writeResult.ok ? "file-only" : "skipped",
     baseDomain,
     enableHttps,
     caddyfilePath,
     routeCount: routes.length,
-    message: wroteManagedFile
-      ? `Wrote ${caddyfilePath}; Caddy Admin API unreachable.`
-      : "Caddy Admin API unreachable and managed Caddyfile path not writable; skipping reload.",
+    message: writeResult.ok
+      ? `Wrote ${caddyfilePath}, but Caddy Admin API reload failed (${adminError}).`
+      : `Caddy sync failed — Admin API (${adminError}); file write (${writeResult.error}).`,
   };
 }

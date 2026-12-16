@@ -41,7 +41,7 @@ export function getApiBase(): string {
   if (override) return override;
 
   if (typeof window !== "undefined") {
-    if (window.location.protocol === "https:" && window.location.hostname.startsWith("portal.")) {
+    if (window.location.protocol === "https:") {
       return window.location.origin;
     }
     return `http://${window.location.hostname}:4000`;

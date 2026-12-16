@@ -464,6 +464,44 @@ function detectJsOrTsStack(buildContext: string): {
       };
     }
 
+    // Check SvelteKit Static Adapter before SSR
+    if (deps["@sveltejs/kit"]) {
+      let svelteConfigText = "";
+      for (const cfg of ["svelte.config.js", "svelte.config.ts", "svelte.config.mjs"]) {
+        const cfgPath = path.join(buildContext, cfg);
+        if (fs.existsSync(cfgPath) && fs.statSync(cfgPath).isFile()) {
+          try {
+            svelteConfigText += `\n${readTextNormalized(cfgPath)}`;
+          } catch {
+            // Ignore unreadable svelte config.
+          }
+        }
+      }
+      if (
+        deps["@sveltejs/adapter-static"] ||
+        svelteConfigText.includes("@sveltejs/adapter-static")
+      ) {
+        const builderImage = pm.name === "bun" ? "oven/bun:1-alpine" : "node:22-alpine";
+        return {
+          label: "SvelteKit (Static)",
+          framework: "Auto-detected (SvelteKit (Static))",
+          containerPort: 80,
+          dockerfile: [
+            `FROM ${builderImage} AS builder`,
+            "WORKDIR /app",
+            "COPY . .",
+            `RUN ${pm.installCmd}`,
+            `RUN ${pm.buildCmd}`,
+            "",
+            "FROM nginx:alpine",
+            "COPY --from=builder /app/build /usr/share/nginx/html",
+            "RUN printf 'server {\\n  listen 80;\\n  root /usr/share/nginx/html;\\n  index index.html;\\n  location / {\\n    try_files $uri $uri/ $uri.html /index.html;\\n  }\\n}\\n' > /etc/nginx/conf.d/default.conf",
+            "EXPOSE 80",
+          ].join("\n"),
+        };
+      }
+    }
+
     // Nuxt / SvelteKit / Remix / Astro SSR
     if (
       deps.nuxt ||
@@ -683,9 +721,12 @@ export function generateFrameworkDockerfile(buildContext: string): {
       const wsgiTarget = findDjangoWsgiTarget(buildContext);
       if (wsgiTarget) {
         extraInstalls.push("gunicorn");
-        cmd = `CMD ["gunicorn", "-b", "0.0.0.0:8000", "${wsgiTarget}"]`;
+        cmd = hasManagePy
+          ? `CMD ["sh", "-c", "python manage.py migrate --noinput || true; gunicorn -b 0.0.0.0:8000 ${wsgiTarget}"]`
+          : `CMD ["gunicorn", "-b", "0.0.0.0:8000", "${wsgiTarget}"]`;
       } else {
-        cmd = 'CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]';
+        cmd =
+          'CMD ["sh", "-c", "python manage.py migrate --noinput || true; python manage.py runserver 0.0.0.0:8000"]';
       }
     } else if (depText.includes("streamlit")) {
       label = "Python (Streamlit)";
@@ -762,10 +803,9 @@ export function generateFrameworkDockerfile(buildContext: string): {
       lines.push(dbLine);
     }
     if (isDjango && hasManagePy) {
-      lines.push("RUN python manage.py migrate --noinput");
       lines.push("RUN python manage.py collectstatic --noinput || true");
       notes.push(
-        "Auto-detected Django manage.py — adding database migration and collectstatic steps to Dockerfile",
+        "Auto-detected Django manage.py — running migrate on container startup and collectstatic during build",
       );
     }
     lines.push(`EXPOSE ${port}`, cmd);
