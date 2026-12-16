@@ -185,6 +185,15 @@ export const api = {
       method: "DELETE",
     }),
 
+  bulkDeleteProjects: (ids: Array<number | string>) =>
+    request<{ deleted: string[]; failed: Array<{ id: string; error: string }> }>(
+      "/api/projects/bulk-delete",
+      {
+        method: "POST",
+        body: JSON.stringify({ ids: ids.map((id) => String(id)) }),
+      },
+    ),
+
   getProjectOverview: (id: number) =>
     request<ProjectOverviewResponse>(`/api/projects/${id}/overview`),
 

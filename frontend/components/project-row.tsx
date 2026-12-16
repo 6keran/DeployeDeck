@@ -34,6 +34,8 @@ interface ProjectRowProps {
   project: Project;
   activeDeployment: Deployment | null;
   deploying: boolean;
+  selected?: boolean;
+  onToggleSelect?: (projectId: number) => void;
   onDeploy: (project: Project) => void;
   onDelete: (project: Project) => Promise<void>;
   onOpenLogs: (deployment: Deployment) => void;
@@ -44,6 +46,8 @@ export default function ProjectRow({
   project,
   activeDeployment,
   deploying,
+  selected = false,
+  onToggleSelect,
   onDeploy,
   onDelete,
   onOpenLogs,
@@ -183,9 +187,21 @@ export default function ProjectRow({
   };
 
   return (
-    <div className="border-b border-line last:border-b-0">
-      <div className="flex flex-col gap-3 px-4 py-4 transition hover:bg-white/[0.018] xl:grid xl:grid-cols-[minmax(240px,1.3fr)_150px_minmax(200px,1fr)_240px] xl:items-center xl:gap-5">
-        <div className="flex min-w-0 items-center gap-3">
+    <div className={`border-b border-line last:border-b-0 ${selected ? "bg-white/[0.025]" : ""}`}>
+      <div className="flex items-start gap-3 px-4 py-4 transition hover:bg-white/[0.018] xl:grid xl:grid-cols-[24px_minmax(240px,1.3fr)_150px_minmax(200px,1fr)_240px] xl:items-center xl:gap-5">
+        {onToggleSelect ? (
+          <div className="flex shrink-0 items-center pt-2.5 xl:pt-0">
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={() => onToggleSelect(project.id)}
+              aria-label={`Select ${project.name}`}
+              className="h-3.5 w-3.5 cursor-pointer rounded border border-line bg-[#0a0b0d] accent-accent"
+            />
+          </div>
+        ) : null}
+        <div className="min-w-0 flex-1 space-y-3 xl:contents">
+          <div className="flex min-w-0 items-center gap-3">
           <span className="relative grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-raised">
             <Github className="h-4 w-4 text-muted" strokeWidth={1.8} />
             {isLive ? (
@@ -377,6 +393,7 @@ export default function ProjectRow({
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
+        </div>
         </div>
       </div>
 

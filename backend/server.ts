@@ -3449,59 +3449,113 @@ app.get(
   }),
 );
 
+async function deleteProjectFully(id: number): Promise<ProjectRecord> {
+  const project = getProjectOrThrow(id);
+
+  if (isProjectDeploying(project.id)) {
+    throw new HttpError(409, "Wait for the active deployment to finish before deleting this project.");
+  }
+
+  try {
+    await stopProjectContainers(project.id);
+  } catch (error) {
+    console.warn(`[project:${id}] container cleanup failed:`, errorMessage(error));
+  }
+
+  const artifacts = db
+    .prepare("SELECT id, log_file, image FROM deployments WHERE project_id = ?")
+    .all(id) as Array<{ id: number; log_file: string; image: string | null }>;
+
+  db.prepare("DELETE FROM projects WHERE id = ?").run(id);
+
+  await fsp
+    .rm(projectEnvFilePath(id), { force: true })
+    .catch((error: unknown) =>
+      console.warn(`[project:${id}] env file cleanup failed:`, errorMessage(error)),
+    );
+
+  const uniqueImages = Array.from(
+    new Set(artifacts.map((a) => a.image).filter((img): img is string => Boolean(img))),
+  );
+  for (const imageRef of uniqueImages) {
+    await docker
+      .getImage(imageRef)
+      .remove({ force: true })
+      .catch(() => undefined);
+  }
+
+  // Deployment rows cascade; clean the matching log files and workspaces too.
+  for (const artifact of artifacts) {
+    if (artifact.log_file) {
+      await fsp
+        .rm(path.resolve(DATA_DIR, artifact.log_file), { force: true })
+        .catch((error: unknown) =>
+          console.warn(`[project:${id}] log cleanup failed:`, errorMessage(error)),
+        );
+    }
+    await fsp
+      .rm(path.join(WORKSPACES_DIR, `deploy-${artifact.id}`), { recursive: true, force: true })
+      .catch((error: unknown) =>
+        console.warn(`[project:${id}] workspace cleanup failed:`, errorMessage(error)),
+      );
+  }
+
+  return project;
+}
+
+app.post(
+  "/api/projects/bulk-delete",
+  asyncHandler(async (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawIds = Array.isArray(body.ids)
+      ? body.ids
+      : Array.isArray(body.projectIds)
+        ? body.projectIds
+        : null;
+
+    if (!rawIds) {
+      throw new HttpError(400, "Provide an array of project ids in 'ids' or 'projectIds'.");
+    }
+
+    const deleted: string[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
+    const seen = new Set<string>();
+
+    for (const raw of rawIds) {
+      const idStr = String(raw ?? "").trim();
+      if (!idStr || seen.has(idStr)) continue;
+      seen.add(idStr);
+
+      let numericId: number;
+      try {
+        numericId = parseId(idStr, "project id");
+      } catch (err) {
+        failed.push({ id: idStr, error: errorMessage(err) });
+        continue;
+      }
+
+      try {
+        await deleteProjectFully(numericId);
+        deleted.push(idStr);
+      } catch (err) {
+        failed.push({ id: idStr, error: errorMessage(err) });
+      }
+    }
+
+    if (deleted.length > 0) {
+      io.emit("containers:changed");
+      await runCaddySync();
+    }
+
+    res.json({ deleted, failed });
+  }),
+);
+
 app.delete(
   "/api/projects/:id",
   asyncHandler(async (req, res) => {
     const id = parseId(req.params.id, "project id");
-    const project = getProjectOrThrow(id);
-
-    if (isProjectDeploying(project.id)) {
-      throw new HttpError(409, "Wait for the active deployment to finish before deleting this project.");
-    }
-
-    try {
-      await stopProjectContainers(project.id);
-    } catch (error) {
-      console.warn(`[project:${id}] container cleanup failed:`, errorMessage(error));
-    }
-
-    const artifacts = db
-      .prepare("SELECT id, log_file, image FROM deployments WHERE project_id = ?")
-      .all(id) as Array<{ id: number; log_file: string; image: string | null }>;
-
-    db.prepare("DELETE FROM projects WHERE id = ?").run(id);
-
-    await fsp
-      .rm(projectEnvFilePath(id), { force: true })
-      .catch((error: unknown) =>
-        console.warn(`[project:${id}] env file cleanup failed:`, errorMessage(error)),
-      );
-
-    const uniqueImages = Array.from(
-      new Set(artifacts.map((a) => a.image).filter((img): img is string => Boolean(img))),
-    );
-    for (const imageRef of uniqueImages) {
-      await docker
-        .getImage(imageRef)
-        .remove({ force: true })
-        .catch(() => undefined);
-    }
-
-    // Deployment rows cascade; clean the matching log files and workspaces too.
-    for (const artifact of artifacts) {
-      if (artifact.log_file) {
-        await fsp
-          .rm(path.resolve(DATA_DIR, artifact.log_file), { force: true })
-          .catch((error: unknown) =>
-            console.warn(`[project:${id}] log cleanup failed:`, errorMessage(error)),
-          );
-      }
-      await fsp
-        .rm(path.join(WORKSPACES_DIR, `deploy-${artifact.id}`), { recursive: true, force: true })
-        .catch((error: unknown) =>
-          console.warn(`[project:${id}] workspace cleanup failed:`, errorMessage(error)),
-        );
-    }
+    const project = await deleteProjectFully(id);
 
     io.emit("containers:changed");
     await runCaddySync();

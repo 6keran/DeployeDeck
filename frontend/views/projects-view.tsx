@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { FolderGit2, GitBranch, Plus, RefreshCw, Rocket, TriangleAlert, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FolderGit2, GitBranch, Loader2, Plus, RefreshCw, Rocket, Trash2, TriangleAlert, X } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Deployment, Project } from "@/lib/types";
 import ProjectRow from "@/components/project-row";
@@ -30,6 +30,10 @@ export default function ProjectsView({
   const [pendingDeploy, setPendingDeploy] = useState<Project | null>(null);
   const [deployingId, setDeployingId] = useState<number | null>(null);
   const [activeByProject, setActiveByProject] = useState<Record<number, Deployment>>({});
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -49,6 +53,9 @@ export default function ProjectsView({
       if (!mountedRef.current) return;
 
       setProjects(projectsResponse);
+      setSelectedIds((prev) =>
+        prev.filter((id) => projectsResponse.some((item) => item.id === id)),
+      );
       setError(null);
 
       const active: Record<number, Deployment> = {};
@@ -172,6 +179,77 @@ export default function ProjectsView({
     setError(null);
   }, []);
 
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const allSelected = projects.length > 0 && selectedIds.length === projects.length;
+  const someSelected = selectedIds.length > 0 && selectedIds.length < projects.length;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someSelected;
+    }
+  }, [someSelected]);
+
+  const toggleSelectProject = useCallback((projectId: number) => {
+    setSelectedIds((prev) =>
+      prev.includes(projectId) ? prev.filter((id) => id !== projectId) : [...prev, projectId],
+    );
+  }, []);
+
+  const toggleSelectAll = useCallback(() => {
+    setSelectedIds((prev) =>
+      projects.length > 0 && prev.length === projects.length ? [] : projects.map((p) => p.id),
+    );
+  }, [projects]);
+
+  const selectedProjects = useMemo(
+    () => projects.filter((p) => selectedSet.has(p.id)),
+    [projects, selectedSet],
+  );
+
+  const confirmBulkDelete = async () => {
+    if (selectedIds.length === 0 || bulkDeleting) return;
+    setBulkDeleting(true);
+    try {
+      const res = await api.bulkDeleteProjects(selectedIds);
+      if (!mountedRef.current) return;
+
+      const deletedCount = res.deleted.length;
+      const failedCount = res.failed.length;
+      if (deletedCount > 0 && failedCount === 0) {
+        pushToast({
+          type: "success",
+          title: "Projects deleted",
+          message: `Removed ${deletedCount} project${deletedCount === 1 ? "" : "s"}, containers, and Caddy routes.`,
+        });
+      } else if (deletedCount > 0 && failedCount > 0) {
+        pushToast({
+          type: "error",
+          title: "Partial bulk delete",
+          message: `Deleted ${deletedCount} project(s); ${failedCount} failed (${res.failed[0]?.error || "error"}).`,
+        });
+      } else {
+        pushToast({
+          type: "error",
+          title: "Bulk delete failed",
+          message: res.failed[0]?.error || "Could not delete selected projects.",
+        });
+      }
+
+      setSelectedIds([]);
+      setBulkDeleteOpen(false);
+      await loadProjects();
+    } catch (bulkErr) {
+      if (!mountedRef.current) return;
+      pushToast({
+        type: "error",
+        title: "Bulk delete failed",
+        message: bulkErr instanceof Error ? bulkErr.message : "Unexpected error.",
+      });
+    } finally {
+      if (mountedRef.current) setBulkDeleting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -186,6 +264,16 @@ export default function ProjectsView({
         }
         actions={
           <>
+            {selectedIds.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setBulkDeleteOpen(true)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-danger/35 bg-danger/15 px-3 text-[11.5px] font-medium text-danger transition hover:bg-danger/25"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete Selected ({selectedIds.length})
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => void loadProjects(true)}
@@ -253,11 +341,24 @@ export default function ProjectsView({
         />
       ) : (
         <section className="overflow-hidden rounded-lg border border-line bg-panel">
-          <div className="hidden grid-cols-[minmax(240px,1.3fr)_150px_minmax(200px,1fr)_240px] items-center gap-5 border-b border-line bg-white/[0.015] px-4 py-2.5 xl:grid">
-            <span className="table-heading">Repository</span>
-            <span className="table-heading">Status</span>
-            <span className="table-heading">Latest commit</span>
-            <span className="table-heading text-right">Actions</span>
+          <div className="flex items-center gap-3 border-b border-line bg-white/[0.015] px-4 py-2.5 xl:grid xl:grid-cols-[24px_minmax(240px,1.3fr)_150px_minmax(200px,1fr)_240px] xl:gap-5">
+            <input
+              ref={selectAllRef}
+              type="checkbox"
+              checked={allSelected}
+              onChange={toggleSelectAll}
+              aria-label="Select all projects"
+              className="h-3.5 w-3.5 cursor-pointer rounded border border-line bg-[#0a0b0d] accent-accent"
+            />
+            <span className="table-heading">
+              Repository
+              <span className="ml-1.5 font-normal normal-case text-dim xl:hidden">
+                (Select all)
+              </span>
+            </span>
+            <span className="table-heading hidden xl:block">Status</span>
+            <span className="table-heading hidden xl:block">Latest commit</span>
+            <span className="table-heading hidden text-right xl:block">Actions</span>
           </div>
 
           {projects.map((project) => (
@@ -266,6 +367,8 @@ export default function ProjectsView({
               project={project}
               activeDeployment={activeByProject[project.id] ?? null}
               deploying={deployingId === project.id}
+              selected={selectedSet.has(project.id)}
+              onToggleSelect={toggleSelectProject}
               onDeploy={requestDeploy}
               onDelete={removeProject}
               onOpenLogs={onOpenLogs}
@@ -287,6 +390,78 @@ export default function ProjectsView({
         onClose={closeAddModal}
         onCreated={handleProjectCreated}
       />
+
+      <Modal
+        open={bulkDeleteOpen}
+        onClose={() => !bulkDeleting && setBulkDeleteOpen(false)}
+        labelledBy="bulk-delete-projects-title"
+        className="max-w-[460px] overflow-hidden rounded-xl border border-danger/30 bg-[#0c0d10] shadow-[0_30px_100px_rgba(0,0,0,0.75)]"
+      >
+        <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
+          <div>
+            <h2 id="bulk-delete-projects-title" className="text-[14px] font-medium text-fg">
+              Delete {selectedIds.length} project{selectedIds.length === 1 ? "" : "s"}?
+            </h2>
+            <p className="mt-1 text-[11.5px] text-dim">
+              Their running Docker containers, workspace folders, deployments, environment
+              variables, and Caddy subdomains will be permanently removed.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={bulkDeleting}
+            onClick={() => setBulkDeleteOpen(false)}
+            className="icon-btn h-7 w-7 shrink-0"
+            aria-label="Close"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {selectedProjects.length > 0 ? (
+          <div className="px-5 py-3.5">
+            <ul className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-line bg-[#08090c] p-2.5 font-mono text-[11px] text-muted">
+              {selectedProjects.slice(0, 8).map((p) => (
+                <li key={p.id} className="truncate">
+                  • {p.name}
+                </li>
+              ))}
+              {selectedProjects.length > 8 ? (
+                <li className="text-dim">+ {selectedProjects.length - 8} more</li>
+              ) : null}
+            </ul>
+          </div>
+        ) : null}
+
+        <div className="flex flex-col-reverse gap-2 border-t border-line bg-white/[0.012] px-5 py-3.5 sm:flex-row sm:items-center sm:justify-end">
+          <button
+            type="button"
+            disabled={bulkDeleting}
+            onClick={() => setBulkDeleteOpen(false)}
+            className="btn-secondary"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={bulkDeleting || selectedIds.length === 0}
+            onClick={() => void confirmBulkDelete()}
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-danger/40 bg-danger/20 px-3.5 text-[11.5px] font-medium text-danger transition hover:bg-danger/30 disabled:opacity-50"
+          >
+            {bulkDeleting ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Deleting...
+              </>
+            ) : (
+              <>
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete {selectedIds.length} project{selectedIds.length === 1 ? "" : "s"}
+              </>
+            )}
+          </button>
+        </div>
+      </Modal>
 
       <Modal
         open={pendingDeploy !== null}
