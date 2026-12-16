@@ -673,7 +673,9 @@ export function generateFrameworkDockerfile(buildContext: string): {
     let cmd = `CMD ["python", "${appFirst}"]`;
     let preferredEntry = appFirst;
     let isDjango = false;
+    let isPythonCli = false;
     const extraInstalls: string[] = [];
+    const extraNotes: string[] = [];
 
     if (depText.includes("django") || hasManagePy) {
       isDjango = true;
@@ -706,12 +708,44 @@ export function generateFrameworkDockerfile(buildContext: string): {
       const mod = appFirst.replace(/\.py$/i, "");
       extraInstalls.push("gunicorn");
       cmd = `CMD ["gunicorn", "-b", "0.0.0.0:8000", "${mod}:app"]`;
+    } else {
+      const hasWebDep = /\b(?:flask|fastapi|django|http\.server|aiohttp|tornado)\b/i.test(depText);
+      const cliCandidates = [...new Set(["main.py", "app.py", pyEntry].filter(Boolean))] as string[];
+      for (const candidate of cliCandidates) {
+        const candidatePath = path.join(buildContext, candidate);
+        if (!fs.existsSync(candidatePath) || !fs.statSync(candidatePath).isFile()) continue;
+        try {
+          const entryContent = readTextNormalized(candidatePath);
+          const importsWebFramework =
+            /\b(?:from|import)\s+(?:flask|fastapi|django|http\.server|aiohttp|tornado)\b/i.test(
+              entryContent,
+            );
+          if (!hasWebDep && !importsWebFramework && /\binput\s*\(/.test(entryContent)) {
+            isPythonCli = true;
+            label = "Python (CLI)";
+            port = 8000;
+            preferredEntry = candidate;
+            cmd = `CMD ["ttyd", "-W", "-p", "8000", "python", "-u", "${candidate}"]`;
+            extraNotes.push(
+              "Auto-detected Python (CLI) — wrapping with ttyd web terminal on port 8000",
+            );
+            break;
+          }
+        } catch {
+          // Ignore unreadable candidate file.
+        }
+      }
     }
 
     const dbInit = detectPythonDbInit(buildContext, preferredEntry);
-    const notes = [...dbInit.notes];
+    const notes = [...extraNotes, ...dbInit.notes];
 
     const lines = ["FROM python:3.11-slim", "WORKDIR /app"];
+    if (isPythonCli) {
+      lines.push(
+        'RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/* && ARCH=$(uname -m) && if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then BIN="ttyd.aarch64"; else BIN="ttyd.x86_64"; fi && curl -fsSL "https://github.com/tsl0922/ttyd/releases/latest/download/${BIN}" -o /usr/local/bin/ttyd && chmod +x /usr/local/bin/ttyd',
+      );
+    }
     const uniqueExtras = [...new Set(extraInstalls)];
     if (hasReqTxt && reqFileName) {
       lines.push(`COPY ${reqFileName} .`);
