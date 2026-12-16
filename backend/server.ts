@@ -1873,7 +1873,11 @@ function dispatchNotificationWebhooks(
   }
 }
 
-function probeHttpStatus(hostPort: number, healthPath: string): Promise<number> {
+function probeHttpStatus(
+  hostPort: number,
+  healthPath: string,
+  hostHeader?: string,
+): Promise<number> {
   return new Promise((resolve, reject) => {
     const req = http.get(
       {
@@ -1881,6 +1885,7 @@ function probeHttpStatus(hostPort: number, healthPath: string): Promise<number> 
         port: hostPort,
         path: healthPath,
         timeout: 3_000,
+        ...(hostHeader ? { headers: { Host: hostHeader } } : {}),
       },
       (res) => {
         res.resume();
@@ -1898,16 +1903,17 @@ async function waitForContainerHealth(options: {
   containerId: string;
   hostPort: number;
   healthPath: string;
+  hostHeader?: string;
   timeoutSeconds: number;
   log: LogFn;
 }): Promise<void> {
-  const { containerId, hostPort, healthPath, timeoutSeconds, log } = options;
+  const { containerId, hostPort, healthPath, hostHeader, timeoutSeconds, log } = options;
   const deadline = Date.now() + timeoutSeconds * 1000;
   let lastReason = "no response yet";
 
   log(
     "info",
-    `Health check polling http://127.0.0.1:${hostPort}${healthPath} (timeout ${timeoutSeconds}s)...`,
+    `Health check polling http://127.0.0.1:${hostPort}${healthPath}${hostHeader ? ` (Host: ${hostHeader})` : ""} (timeout ${timeoutSeconds}s)...`,
   );
 
   while (Date.now() < deadline) {
@@ -1925,7 +1931,7 @@ async function waitForContainerHealth(options: {
     }
 
     try {
-      const status = await probeHttpStatus(hostPort, healthPath);
+      const status = await probeHttpStatus(hostPort, healthPath, hostHeader);
       if (status >= 200 && status <= 399) {
         log("success", `Health check passed (HTTP ${status}).`);
         return;
@@ -2819,10 +2825,13 @@ async function executeDeployment(deploymentId: number): Promise<void> {
     }
 
     try {
+      const healthBaseDomain = await resolveBaseDomain();
+      const healthSlug = slugifyProjectName(project.slug || project.imageBase || project.name);
       await waitForContainerHealth({
         containerId,
         hostPort,
         healthPath: project.healthCheckPath || "/",
+        hostHeader: `${healthSlug}.${healthBaseDomain}`,
         timeoutSeconds: project.healthCheckTimeout || 30,
         log,
       });
