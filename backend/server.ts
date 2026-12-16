@@ -15,6 +15,15 @@ import Database from "better-sqlite3";
 import { simpleGit } from "simple-git";
 import { Server as SocketIOServer } from "socket.io";
 import { resolveAutoFallbackDockerfile, resolveDeploymentDockerfile } from "./auto-dockerfile";
+import {
+  buildPortalPublicUrl,
+  buildProjectPublicUrl,
+  type CaddyRouteEntry,
+  type CaddySyncResult,
+  ipToSslipDomain,
+  slugifyProjectName,
+  syncCaddyRoutes,
+} from "./caddy-sync";
 
 // Configuration
 
@@ -38,6 +47,14 @@ const GITHUB_TOKEN = (process.env.GITHUB_TOKEN || "").trim();
 const GITHUB_WEBHOOK_SECRET = (process.env.GITHUB_WEBHOOK_SECRET || "").trim();
 const KEEP_WORKSPACES = process.env.KEEP_WORKSPACES === "true";
 const GITHUB_CACHE_TTL_MS = Number(process.env.GITHUB_CACHE_TTL_MS || 60_000);
+const CONFIGURED_BASE_DOMAIN = (process.env.BASE_DOMAIN || "")
+  .trim()
+  .replace(/^https?:\/\//i, "")
+  .replace(/\/+$/, "");
+const ENABLE_HTTPS = process.env.ENABLE_HTTPS !== "false";
+const CADDY_ADMIN_URL = (process.env.CADDY_ADMIN_URL || "http://127.0.0.1:2019").trim();
+const CADDYFILE_PATH = (process.env.CADDYFILE_PATH || "/etc/caddy/Caddyfile").trim();
+const CADDY_PORTAL_PORT = Number(process.env.CADDY_PORTAL_PORT || 3000);
 
 for (const dir of [DATA_DIR, LOGS_DIR, WORKSPACES_DIR, ENVS_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
@@ -183,6 +200,9 @@ ensureColumn("projects", "detected_framework", "TEXT");
 ensureColumn("projects", "health_check_path", "TEXT NOT NULL DEFAULT '/'");
 ensureColumn("projects", "health_check_timeout", "INTEGER NOT NULL DEFAULT 30");
 ensureColumn("projects", "custom_dockerfile", "TEXT");
+ensureColumn("projects", "slug", "TEXT");
+ensureColumn("projects", "public_url", "TEXT");
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_slug ON projects(slug);");
 
 const missingSecretProjects = db
   .prepare("SELECT id FROM projects WHERE webhook_secret IS NULL OR webhook_secret = ''")
@@ -451,6 +471,8 @@ interface ProjectRecord {
   healthCheckPath: string;
   healthCheckTimeout: number;
   customDockerfile: string | null;
+  slug: string;
+  publicUrl: string | null;
   imageBase: string;
   currentDeploymentId: number | null;
   createdAt: string;
@@ -566,6 +588,7 @@ interface CreateProjectInput {
   healthCheckPath: string;
   healthCheckTimeout: number;
   customDockerfile: string | null;
+  slug: string;
   imageBase: string;
 }
 
@@ -821,6 +844,41 @@ function uniqueImageBase(name: string): string {
   return `${base}-${suffix}`;
 }
 
+function uniqueProjectSlug(name: string, excludeProjectId?: number): string {
+  const rows = (
+    excludeProjectId !== undefined
+      ? db
+          .prepare("SELECT slug FROM projects WHERE slug IS NOT NULL AND id != ?")
+          .all(excludeProjectId)
+      : db.prepare("SELECT slug FROM projects WHERE slug IS NOT NULL").all()
+  ) as Array<{ slug: string }>;
+  const used = new Set<string>(["portal"]);
+  for (const row of rows) {
+    if (row.slug) used.add(row.slug.toLowerCase());
+  }
+  const base = slugifyProjectName(name);
+  if (!used.has(base)) return base;
+
+  let suffix = 2;
+  while (used.has(`${base}-${suffix}`)) suffix += 1;
+  return `${base}-${suffix}`;
+}
+
+const missingSlugProjects = db
+  .prepare("SELECT id, name, image_base FROM projects WHERE slug IS NULL OR slug = ''")
+  .all() as Array<{ id: number; name: string; image_base: string }>;
+for (const row of missingSlugProjects) {
+  const assignedSlug = uniqueProjectSlug(row.image_base || row.name, row.id);
+  const initialPublicUrl = CONFIGURED_BASE_DOMAIN
+    ? buildProjectPublicUrl(assignedSlug, CONFIGURED_BASE_DOMAIN, ENABLE_HTTPS)
+    : null;
+  db.prepare("UPDATE projects SET slug = ?, public_url = COALESCE(public_url, ?) WHERE id = ?").run(
+    assignedSlug,
+    initialPublicUrl,
+    row.id,
+  );
+}
+
 // Database queries
 
 const PROJECT_SELECT = `
@@ -843,6 +901,8 @@ const PROJECT_SELECT = `
     p.health_check_path AS healthCheckPath,
     p.health_check_timeout AS healthCheckTimeout,
     p.custom_dockerfile AS customDockerfile,
+    COALESCE(NULLIF(p.slug, ''), p.image_base) AS slug,
+    p.public_url AS publicUrl,
     p.image_base AS imageBase,
     p.current_deployment_id AS currentDeploymentId,
     p.created_at AS createdAt,
@@ -874,6 +934,22 @@ function hydrateProjectRow(row: RawProjectRow): ProjectRecord {
     healthCheckPath: rest.healthCheckPath || "/",
     healthCheckTimeout: Number(rest.healthCheckTimeout) || 30,
     customDockerfile: rest.customDockerfile ?? null,
+    slug: slugifyProjectName(rest.slug || rest.imageBase || rest.name),
+    publicUrl:
+      rest.publicUrl ||
+      (CONFIGURED_BASE_DOMAIN
+        ? buildProjectPublicUrl(
+            slugifyProjectName(rest.slug || rest.imageBase || rest.name),
+            CONFIGURED_BASE_DOMAIN,
+            ENABLE_HTTPS,
+          )
+        : cachedPublicIp?.ip
+          ? buildProjectPublicUrl(
+              slugifyProjectName(rest.slug || rest.imageBase || rest.name),
+              ipToSslipDomain(cachedPublicIp.ip),
+              ENABLE_HTTPS,
+            )
+          : null),
     useBuildCache: useBuildCacheRaw === undefined || useBuildCacheRaw === null ? true : Boolean(useBuildCacheRaw),
   };
 }
@@ -928,8 +1004,8 @@ function getProjectBySlugOrId(slug: string): ProjectRecord | undefined {
     if (byId) return byId;
   }
   const row = db
-    .prepare(`${PROJECT_SELECT} WHERE lower(p.image_base) = lower(?) LIMIT 1`)
-    .get(trimmed) as RawProjectRow | undefined;
+    .prepare(`${PROJECT_SELECT} WHERE lower(p.slug) = lower(?) OR lower(p.image_base) = lower(?) LIMIT 1`)
+    .get(trimmed, trimmed) as RawProjectRow | undefined;
   return row ? hydrateProjectRow(row) : undefined;
 }
 
@@ -1494,6 +1570,126 @@ async function getServerPublicIp(): Promise<string | null> {
   }
   cachedPublicIp = { at: Date.now(), ip };
   return ip;
+}
+
+let cachedResolvedBaseDomain: string | null = CONFIGURED_BASE_DOMAIN || null;
+let caddySyncQueue: Promise<{ result: CaddySyncResult; baseDomain: string }> = Promise.resolve({
+  result: {
+    ok: false,
+    method: "skipped",
+    baseDomain: CONFIGURED_BASE_DOMAIN || "127-0-0-1.sslip.io",
+    enableHttps: ENABLE_HTTPS,
+    caddyfilePath: CADDYFILE_PATH,
+    routeCount: 0,
+    message: "Initial state",
+  },
+  baseDomain: CONFIGURED_BASE_DOMAIN || "127-0-0-1.sslip.io",
+});
+
+async function resolveBaseDomain(): Promise<string> {
+  if (CONFIGURED_BASE_DOMAIN) return CONFIGURED_BASE_DOMAIN;
+  if (cachedResolvedBaseDomain) return cachedResolvedBaseDomain;
+  const ip = await getServerPublicIp();
+  cachedResolvedBaseDomain = ipToSslipDomain(ip);
+  return cachedResolvedBaseDomain;
+}
+
+async function collectActiveCaddyRoutes(): Promise<CaddyRouteEntry[]> {
+  const rows = db
+    .prepare(
+      `SELECT
+         p.id AS projectId,
+         COALESCE(NULLIF(p.slug, ''), p.image_base) AS slug,
+         d.host_port AS hostPort
+       FROM projects p
+       JOIN deployments d ON d.id = p.current_deployment_id
+       WHERE d.status = 'success' AND d.host_port IS NOT NULL`,
+    )
+    .all() as Array<{ projectId: number; slug: string; hostPort: number }>;
+
+  const stoppedProjectIds = new Set<number>();
+  try {
+    const dockerStatus = await getDockerStatus();
+    if (dockerStatus.available) {
+      const containers = await docker.listContainers({
+        all: true,
+        filters: { label: ["devportal.managed=true"] },
+      });
+      const stateByProject = new Map<number, string>();
+      for (const c of containers) {
+        const pid = Number(c.Labels?.["devportal.project"]);
+        if (!Number.isInteger(pid) || pid <= 0) continue;
+        if (c.State === "running") {
+          stateByProject.set(pid, "running");
+        } else if (!stateByProject.has(pid)) {
+          stateByProject.set(pid, c.State);
+        }
+      }
+      for (const [pid, state] of stateByProject) {
+        if (state !== "running") stoppedProjectIds.add(pid);
+      }
+    }
+  } catch {
+    // Ignore Docker inspection failure and keep deployed routes.
+  }
+
+  const domainRows = db
+    .prepare("SELECT project_id AS projectId, domain FROM project_domains")
+    .all() as Array<{ projectId: number; domain: string }>;
+  const customDomainMap = new Map<number, string[]>();
+  for (const row of domainRows) {
+    const existing = customDomainMap.get(row.projectId) || [];
+    existing.push(row.domain);
+    customDomainMap.set(row.projectId, existing);
+  }
+
+  return rows
+    .filter((row) => !stoppedProjectIds.has(row.projectId))
+    .map((row) => ({
+      projectId: row.projectId,
+      slug: slugifyProjectName(row.slug),
+      hostPort: row.hostPort,
+      customDomains: customDomainMap.get(row.projectId) || [],
+    }));
+}
+
+function runCaddySync(logFn?: LogFn): Promise<{ result: CaddySyncResult; baseDomain: string }> {
+  caddySyncQueue = caddySyncQueue
+    .catch(() => undefined)
+    .then(async () => {
+      const baseDomain = await resolveBaseDomain();
+      const allProjects = db
+        .prepare("SELECT id, name, slug, image_base FROM projects")
+        .all() as Array<{ id: number; name: string; slug: string | null; image_base: string }>;
+      for (const row of allProjects) {
+        const cleanSlug = slugifyProjectName(row.slug || row.image_base || row.name);
+        const publicUrl = buildProjectPublicUrl(cleanSlug, baseDomain, ENABLE_HTTPS);
+        db.prepare("UPDATE projects SET slug = ?, public_url = ? WHERE id = ?").run(
+          cleanSlug,
+          publicUrl,
+          row.id,
+        );
+      }
+
+      const routes = await collectActiveCaddyRoutes();
+      const result = await syncCaddyRoutes({
+        baseDomain,
+        enableHttps: ENABLE_HTTPS,
+        portalPort: CADDY_PORTAL_PORT,
+        apiPort: PORT,
+        caddyAdminUrl: CADDY_ADMIN_URL,
+        caddyfilePath: CADDYFILE_PATH,
+        backupCaddyfilePath: path.join(DATA_DIR, "Caddyfile"),
+        routes,
+      });
+
+      if (logFn) {
+        logFn(result.ok ? "info" : "warning", `[caddy] ${result.message}`);
+      }
+      return { result, baseDomain };
+    });
+
+  return caddySyncQueue;
 }
 
 interface NotificationWebhookRow {
@@ -2619,15 +2815,19 @@ async function executeDeployment(deploymentId: number): Promise<void> {
       "UPDATE projects SET current_deployment_id = ?, last_deployed_at = ? WHERE id = ?",
     ).run(deploymentId, finishedAt, project.id);
 
+    const { baseDomain } = await runCaddySync(log);
+    const livePublicUrl = buildProjectPublicUrl(project.slug, baseDomain, ENABLE_HTTPS);
+    db.prepare("UPDATE projects SET public_url = ? WHERE id = ?").run(livePublicUrl, project.id);
+
     log(
       "success",
-      `Deployment successful. Container is live on host port ${hostPort} (container port ${effectiveContainerPort}).`,
+      `Deployment successful. Live URL: ${livePublicUrl} -> 127.0.0.1:${hostPort} (container port ${effectiveContainerPort}).`,
     );
 
     createNotification(
       "success",
       "Deployment successful",
-      `${project.name} deployed (deployment #${deploymentId}) on port ${hostPort}.`,
+      `${project.name} deployed (deployment #${deploymentId}) at ${livePublicUrl}.`,
       deploymentId,
     );
     const completedDep = getDeployment(deploymentId);
@@ -2641,7 +2841,7 @@ async function executeDeployment(deploymentId: number): Promise<void> {
       commitMessage,
       status: "Success",
       duration: durationSec,
-      liveUrl: `http://${os.hostname()}:${hostPort}`,
+      liveUrl: livePublicUrl,
     });
     io.emit("containers:changed");
     broadcastDeployment(deploymentId);
@@ -2861,6 +3061,12 @@ app.post(
       throw new HttpError(409, "A project with that name already exists.");
     }
 
+    const slug = uniqueProjectSlug(
+      body.slug !== undefined ? String(body.slug || name) : name,
+    );
+    const baseDomain = await resolveBaseDomain();
+    const publicUrl = buildProjectPublicUrl(slug, baseDomain, ENABLE_HTTPS);
+
     const input: CreateProjectInput = {
       name,
       repoUrl: parsed.repoUrl,
@@ -2877,14 +3083,15 @@ app.post(
       healthCheckPath,
       healthCheckTimeout,
       customDockerfile,
+      slug,
       imageBase: uniqueImageBase(name),
     };
 
     const result = db
       .prepare(
         `INSERT INTO projects
-          (name, repo_url, branch, test_command, docker_image, container_port, host_port, root_dir, dockerfile_path, restart_policy, use_build_cache, webhook_secret, health_check_path, health_check_timeout, custom_dockerfile, image_base, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (name, repo_url, branch, test_command, docker_image, container_port, host_port, root_dir, dockerfile_path, restart_policy, use_build_cache, webhook_secret, health_check_path, health_check_timeout, custom_dockerfile, slug, public_url, image_base, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
@@ -2902,6 +3109,8 @@ app.post(
         input.healthCheckPath,
         input.healthCheckTimeout,
         input.customDockerfile,
+        input.slug,
+        publicUrl,
         input.imageBase,
         nowIso(),
       );
@@ -2987,12 +3196,21 @@ app.patch(
       body.customDockerfile !== undefined
         ? normalizeCustomDockerfile(body.customDockerfile)
         : current.customDockerfile;
+    const slug =
+      body.slug !== undefined
+        ? uniqueProjectSlug(String(body.slug || name), id)
+        : name !== current.name
+          ? uniqueProjectSlug(name, id)
+          : current.slug;
+    const baseDomain = await resolveBaseDomain();
+    const publicUrl = buildProjectPublicUrl(slug, baseDomain, ENABLE_HTTPS);
 
     db.prepare(
       `UPDATE projects
        SET name = ?, branch = ?, root_dir = ?, dockerfile_path = ?,
            container_port = ?, host_port = ?, test_command = ?, docker_image = ?,
-           restart_policy = ?, use_build_cache = ?, health_check_path = ?, health_check_timeout = ?, custom_dockerfile = ?
+           restart_policy = ?, use_build_cache = ?, health_check_path = ?, health_check_timeout = ?, custom_dockerfile = ?,
+           slug = ?, public_url = ?
        WHERE id = ?`,
     ).run(
       name,
@@ -3008,8 +3226,14 @@ app.patch(
       healthCheckPath,
       healthCheckTimeout,
       customDockerfile,
+      slug,
+      publicUrl,
       id,
     );
+
+    if (slug !== current.slug) {
+      await runCaddySync();
+    }
 
     const updated = getProject(id);
     if (!updated) throw new HttpError(500, "Project updated but could not be reloaded.");
@@ -3081,6 +3305,8 @@ app.post(
       )
       .run(id, domain, sslEnabled ? 1 : 0, createdAt);
 
+    void runCaddySync();
+
     res.status(201).json({
       id: Number(result.lastInsertRowid),
       projectId: id,
@@ -3101,6 +3327,7 @@ app.delete(
       .prepare("DELETE FROM project_domains WHERE id = ? AND project_id = ?")
       .run(domainId, id);
     if (resDel.changes === 0) throw new HttpError(404, "Domain not found.");
+    void runCaddySync();
     res.json({ ok: true });
   }),
 );
@@ -3192,6 +3419,7 @@ app.delete(
     }
 
     io.emit("containers:changed");
+    await runCaddySync();
     res.json({ ok: true, message: `${project.name} deleted.` });
   }),
 );
@@ -3309,6 +3537,7 @@ app.post(
     }
 
     io.emit("containers:changed");
+    await runCaddySync();
     if (action === "stop") {
       dispatchNotificationWebhooks("container_stop", project.id, {
         projectName: project.name,
@@ -3606,6 +3835,9 @@ app.delete(
 
     io.emit("containers:changed");
     io.emit("deployment:deleted", { id: deployment.id, projectId: deployment.projectId });
+    if (isActive) {
+      await runCaddySync();
+    }
     res.json({
       ok: true,
       message: isActive
@@ -3682,6 +3914,7 @@ app.post(
       );
 
       io.emit("containers:changed");
+      await runCaddySync();
       const updated = getDeployment(source.id);
       if (updated) io.emit("deployment:update", updated);
 
@@ -3791,6 +4024,7 @@ function handleContainerAction(
     }
 
     io.emit("containers:changed");
+    await runCaddySync();
     if (action === "stop") {
       try {
         const info = await container.inspect();
@@ -3887,6 +4121,7 @@ app.get(
   asyncHandler(async (_req, res) => {
     const dockerStatus = await getDockerStatus(true);
     const totalMemory = os.totalmem();
+    const baseDomain = await resolveBaseDomain();
 
     res.json({
       server: {
@@ -3911,6 +4146,9 @@ app.get(
         githubTokenConfigured: Boolean(GITHUB_TOKEN),
         webhookSecretConfigured: Boolean(GITHUB_WEBHOOK_SECRET),
         keepWorkspaces: KEEP_WORKSPACES,
+        baseDomain,
+        enableHttps: ENABLE_HTTPS,
+        portalUrl: buildPortalPublicUrl(baseDomain, ENABLE_HTTPS),
       },
     });
   }),
@@ -4625,6 +4863,11 @@ containerWatchTimer.unref();
 httpServer.listen(PORT, HOST, () => {
   console.log(`DeployDeck backend listening on http://${HOST}:${PORT}`);
   console.log(`Data: ${DATA_DIR} | Docker: ${DOCKER_SOCKET}`);
+  void runCaddySync().then(({ result, baseDomain }) => {
+    console.log(
+      `[caddy] baseDomain=${baseDomain} (${result.method}): ${result.message}`,
+    );
+  });
 });
 
 process.on("unhandledRejection", (reason) => {

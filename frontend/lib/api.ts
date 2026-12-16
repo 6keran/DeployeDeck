@@ -41,6 +41,9 @@ export function getApiBase(): string {
   if (override) return override;
 
   if (typeof window !== "undefined") {
+    if (window.location.protocol === "https:" && window.location.hostname.startsWith("portal.")) {
+      return window.location.origin;
+    }
     return `http://${window.location.hostname}:4000`;
   }
 
@@ -62,6 +65,18 @@ export function deployedAppUrl(hostPort: number | null | undefined): string | nu
   const host = runtimeHostname();
   if (!host) return null;
   return `http://${host}:${hostPort}`;
+}
+
+export function resolveProjectLiveUrls(
+  publicUrl: string | null | undefined,
+  hostPort: number | null | undefined,
+): { primaryUrl: string | null; fallbackUrl: string | null } {
+  const fallbackUrl = deployedAppUrl(hostPort);
+  const primaryUrl = publicUrl?.trim() || fallbackUrl;
+  return {
+    primaryUrl: primaryUrl || null,
+    fallbackUrl: fallbackUrl && fallbackUrl !== primaryUrl ? fallbackUrl : null,
+  };
 }
 
 export function projectProxyUrl(slugOrId: string | number): string {

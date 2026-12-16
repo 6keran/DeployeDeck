@@ -18,7 +18,7 @@ import {
   Trash2,
   TriangleAlert,
 } from "lucide-react";
-import { api, deployedAppUrl } from "@/lib/api";
+import { api, resolveProjectLiveUrls } from "@/lib/api";
 import { shortSha, timeAgo } from "@/lib/format";
 import type { Commit, Deployment, Project } from "@/lib/types";
 import EnvVarsEditor, {
@@ -161,7 +161,10 @@ export default function ProjectRow({
     }
   };
 
-  const appUrl = deployedAppUrl(project.currentHostPort);
+  const { primaryUrl: appUrl, fallbackUrl } = resolveProjectLiveUrls(
+    project.publicUrl,
+    project.currentHostPort,
+  );
   const isLive =
     project.currentDeploymentStatus === "success" &&
     Boolean(project.currentHostPort) &&
@@ -247,15 +250,29 @@ export default function ProjectRow({
                 deploy #{activeDeployment.id} running
               </p>
             ) : isLive && appUrl ? (
-              <a
-                href={appUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 font-mono text-[10px] text-accent transition hover:text-[#c2f56f]"
-              >
-                :{project.currentHostPort}
-                <ArrowUpRight className="h-2.5 w-2.5" />
-              </a>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <a
+                  href={appUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={appUrl}
+                  className="inline-flex max-w-[140px] items-center gap-1 font-mono text-[10px] text-accent transition hover:text-[#c2f56f]"
+                >
+                  <span className="truncate">{appUrl.replace(/^https?:\/\//, "")}</span>
+                  <ArrowUpRight className="h-2.5 w-2.5 shrink-0" />
+                </a>
+                {fallbackUrl ? (
+                  <a
+                    href={fallbackUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={`Fallback: ${fallbackUrl}`}
+                    className="font-mono text-[9.5px] text-dim transition hover:text-fg"
+                  >
+                    :{project.currentHostPort}
+                  </a>
+                ) : null}
+              </div>
             ) : (
               <p className="truncate text-[10.5px] text-dim">
                 {project.lastDeployedAt ? timeAgo(project.lastDeployedAt) : "never deployed"}
@@ -500,15 +517,28 @@ export default function ProjectRow({
 
             <div className="mt-3 flex flex-wrap items-center gap-2">
               {isLive && appUrl ? (
-                <a
-                  href={appUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex h-7 items-center gap-1.5 rounded-md border border-accent/20 bg-accent/[0.07] px-2.5 text-[10.5px] font-medium text-accent transition hover:bg-accent/[0.12]"
-                >
-                  Open application
-                  <ArrowUpRight className="h-3 w-3" />
-                </a>
+                <>
+                  <a
+                    href={appUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-accent/20 bg-accent/[0.07] px-2.5 text-[10.5px] font-medium text-accent transition hover:bg-accent/[0.12]"
+                  >
+                    Visit Live Site
+                    <ArrowUpRight className="h-3 w-3" />
+                  </a>
+                  {fallbackUrl ? (
+                    <a
+                      href={fallbackUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn-secondary h-7 px-2.5 font-mono text-[10px]"
+                    >
+                      Direct :{project.currentHostPort}
+                      <ArrowUpRight className="h-3 w-3" />
+                    </a>
+                  ) : null}
+                </>
               ) : (
                 <span className="text-[10.5px] text-dim">No live deployment for this project.</span>
               )}

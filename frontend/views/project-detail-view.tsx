@@ -32,7 +32,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, deployedAppUrl } from "@/lib/api";
+import { api, resolveProjectLiveUrls } from "@/lib/api";
 import { durationBetween, formatShortDate, formatUptime, shortSha, timeAgo } from "@/lib/format";
 import type { Deployment, Project, ProjectOverviewResponse } from "@/lib/types";
 import EnvVarsEditor, {
@@ -211,7 +211,12 @@ export default function ProjectDetailView({
   const stats = overview?.containerStats ?? null;
   const isContainerRunning = container?.state === "running";
   const hostPort = overview?.currentDeployment?.hostPort ?? project.currentHostPort ?? null;
-  const liveUrl = isContainerRunning && hostPort ? deployedAppUrl(hostPort) : null;
+  const resolvedUrls =
+    isContainerRunning && hostPort
+      ? resolveProjectLiveUrls(project.publicUrl, hostPort)
+      : { primaryUrl: null, fallbackUrl: null };
+  const liveUrl = resolvedUrls.primaryUrl;
+  const fallbackUrl = resolvedUrls.fallbackUrl;
 
   const derivedStatus = activeDep
     ? "building"
@@ -482,11 +487,25 @@ export default function ProjectDetailView({
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
           <section className="panel overflow-hidden">
             <div className="panel-header">
-              <div>
+              <div className="min-w-0">
                 <h2 className="panel-title">Live Deployment Preview</h2>
-                <p className="panel-caption mt-0.5">
-                  {liveUrl || "Container is not currently serving traffic"}
-                </p>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                  <span className="truncate font-mono text-fg" title={liveUrl || ""}>
+                    {liveUrl || "Container is not currently serving traffic"}
+                  </span>
+                  {fallbackUrl ? (
+                    <a
+                      href={fallbackUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-0.5 font-mono text-[10px] text-dim transition hover:text-fg"
+                      title="Fallback direct IP:port URL"
+                    >
+                      (fallback: {fallbackUrl.replace(/^https?:\/\//, "")})
+                      <ArrowUpRight className="h-2.5 w-2.5" />
+                    </a>
+                  ) : null}
+                </div>
               </div>
               <div className="flex items-center gap-1.5">
                 {liveUrl ? (
@@ -591,6 +610,33 @@ export default function ProjectDetailView({
                 <dt className="text-dim">Latest commit</dt>
                 <dd className="truncate font-mono text-muted" title={commitMessage || ""}>
                   {shortSha(commitSha)} {commitMessage ? `— ${commitMessage}` : ""}
+                </dd>
+                <dt className="text-dim">Live URL</dt>
+                <dd className="min-w-0 font-mono">
+                  {liveUrl ? (
+                    <span className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={liveUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="truncate text-accent hover:underline"
+                      >
+                        {liveUrl}
+                      </a>
+                      {fallbackUrl ? (
+                        <a
+                          href={fallbackUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[10.5px] text-dim hover:text-fg"
+                        >
+                          ({fallbackUrl.replace(/^https?:\/\//, "")})
+                        </a>
+                      ) : null}
+                    </span>
+                  ) : (
+                    <span className="text-dim">{project.publicUrl || "—"}</span>
+                  )}
                 </dd>
                 <dt className="text-dim">Host port</dt>
                 <dd className="font-mono text-fg">{hostPort ?? "—"}</dd>

@@ -53,6 +53,8 @@ export interface Project {
   healthCheckPath: string;
   healthCheckTimeout: number;
   customDockerfile: string | null;
+  slug: string;
+  publicUrl: string | null;
   imageBase: string;
   currentDeploymentId: number | null;
   createdAt: string;
@@ -274,6 +276,9 @@ export interface SettingsResponse {
     githubTokenConfigured: boolean;
     webhookSecretConfigured: boolean;
     keepWorkspaces: boolean;
+    baseDomain?: string;
+    enableHttps?: boolean;
+    portalUrl?: string;
   };
 }
 
