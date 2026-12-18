@@ -157,8 +157,8 @@ export function detectFullStackMonorepo(
     return null;
   };
 
-  const frontendDir = findDirWithPkg(["client", "frontend"]);
-  const backendDir = findDirWithPkg(["server", "backend"]);
+  const frontendDir = findDirWithPkg(["client", "frontend", "web"]);
+  const backendDir = findDirWithPkg(["server", "backend", "api"]);
   if (frontendDir && backendDir) {
     return { frontendDir, backendDir };
   }
@@ -430,6 +430,7 @@ function detectJsOrTsStack(buildContext: string): {
   framework: string;
   dockerfile: string;
   containerPort: number;
+  notes?: string[];
 } | null {
   const pkgPath = path.join(buildContext, "package.json");
   const hasPkg = fs.existsSync(pkgPath);
@@ -483,8 +484,10 @@ function detectJsOrTsStack(buildContext: string): {
         dockerfile: [
           `FROM ${baseImage}`,
           "WORKDIR /app",
-          "COPY . .",
+          "COPY package*.json ./",
           `RUN ${pm.installCmd}`,
+          "COPY . .",
+          "COPY .env* ./",
           `RUN ${pm.buildCmd}`,
           "ENV HOSTNAME=0.0.0.0 PORT=3000",
           "EXPOSE 3000",
@@ -529,6 +532,37 @@ function detectJsOrTsStack(buildContext: string): {
           ].join("\n"),
         };
       }
+    }
+
+    // Astro Static (when no SSR adapter is installed)
+    if (
+      deps.astro &&
+      !deps["@astrojs/node"] &&
+      !deps["@astrojs/vercel"] &&
+      !deps["@astrojs/netlify"] &&
+      !deps["@astrojs/cloudflare"] &&
+      !pkg.scripts?.start
+    ) {
+      const builderImage = pm.name === "bun" ? "oven/bun:1-alpine" : "node:22-alpine";
+      return {
+        label: "Astro (Static)",
+        framework: "Auto-detected (Astro (Static))",
+        containerPort: 80,
+        dockerfile: [
+          `FROM ${builderImage} AS builder`,
+          "WORKDIR /app",
+          "COPY package*.json ./",
+          `RUN ${pm.installCmd}`,
+          "COPY . .",
+          "COPY .env* ./",
+          `RUN ${pm.buildCmd}`,
+          "",
+          "FROM nginx:alpine",
+          "COPY --from=builder /app/dist /usr/share/nginx/html",
+          "RUN printf 'server {\\n  listen 80;\\n  root /usr/share/nginx/html;\\n  index index.html;\\n  location / {\\n    try_files $uri $uri/ $uri.html /index.html;\\n  }\\n}\\n' > /etc/nginx/conf.d/default.conf",
+          "EXPOSE 80",
+        ].join("\n"),
+      };
     }
 
     // Nuxt / SvelteKit / Remix / Astro SSR
@@ -597,8 +631,10 @@ function detectJsOrTsStack(buildContext: string): {
         dockerfile: [
           `FROM ${builderImage} AS builder`,
           "WORKDIR /app",
-          "COPY . .",
+          "COPY package*.json ./",
           `RUN ${pm.installCmd}`,
+          "COPY . .",
+          "COPY .env* ./",
           `RUN ${pm.buildCmd}`,
           "RUN if [ -d /app/dist ] && [ -n \"$(find /app/dist -maxdepth 2 -type d -name browser 2>/dev/null)\" ]; then B=$(find /app/dist -maxdepth 2 -type d -name browser | head -n1); mkdir -p /app/spa-out && cp -r \"$B\"/. /app/spa-out/; elif [ -d /app/" +
             outDir +
@@ -655,13 +691,15 @@ function detectJsOrTsStack(buildContext: string): {
         : isNest && pkg.scripts?.["start:prod"]
           ? `CMD ["${pm.name}", "run", "start:prod"]`
           : `CMD ["node", "${jsEntry || pkg.main || "index.js"}"]`;
+      const hasBuild = Boolean(pkg.scripts?.build);
       const lines = [
         "FROM node:22-alpine",
         "WORKDIR /app",
+        "COPY package*.json ./",
+        `RUN ${isNest || hasBuild ? pm.installCmd : pm.prodInstallCmd}`,
         "COPY . .",
-        `RUN ${isNest ? pm.installCmd : pm.prodInstallCmd}`,
       ];
-      if (isNest && pkg.scripts?.build) {
+      if (hasBuild) {
         lines.push(`RUN ${pm.buildCmd}`);
       }
       lines.push("ENV HOST=0.0.0.0 PORT=3000", "EXPOSE 3000", cmd);
@@ -830,10 +868,7 @@ export function generateFrameworkDockerfile(buildContext: string): {
   const monorepoResult = detectFullStackMonorepoDockerfile(buildContext);
   if (monorepoResult) return monorepoResult;
 
-  const jsResult = detectJsOrTsStack(buildContext);
-  if (jsResult) return jsResult;
-
-  // Python (Django, FastAPI, Flask, Streamlit, Generic)
+  // Python (Django, FastAPI, Flask, Streamlit, CLI, Generic)
   const rootEntries = fs.readdirSync(buildContext);
   const reqFileName = rootEntries.find((f) => f.toLowerCase() === "requirements.txt") || null;
   const reqTxtPath = reqFileName ? path.join(buildContext, reqFileName) : null;
@@ -920,11 +955,11 @@ export function generateFrameworkDockerfile(buildContext: string): {
           if (!hasWebDep && !importsWebFramework && /\binput\s*\(/.test(entryContent)) {
             isPythonCli = true;
             label = "Python (CLI)";
-            port = 8000;
+            port = 7681;
             preferredEntry = candidate;
-            cmd = `CMD ["ttyd", "-W", "-p", "8000", "python", "-u", "${candidate}"]`;
+            cmd = `CMD ["ttyd", "-W", "-p", "7681", "python", "-u", "${candidate}"]`;
             extraNotes.push(
-              "Auto-detected Python (CLI) — wrapping with ttyd web terminal on port 8000",
+              "Auto-detected Python (CLI) — wrapping with ttyd web terminal on port 7681",
             );
             break;
           }
@@ -982,7 +1017,7 @@ export function generateFrameworkDockerfile(buildContext: string): {
       framework: "Auto-detected (Java / Maven)",
       containerPort: 8080,
       dockerfile: [
-        "FROM maven:3.9-eclipse-temurin-21-alpine AS builder",
+        "FROM maven:3.9-eclipse-temurin-21 AS builder",
         "WORKDIR /app",
         "COPY . .",
         "RUN mvn clean package -DskipTests",
@@ -991,7 +1026,7 @@ export function generateFrameworkDockerfile(buildContext: string): {
         "WORKDIR /app",
         "COPY --from=builder /app/target/*.jar /app/app.jar",
         "EXPOSE 8080",
-        'CMD ["java", "-jar", "/app/app.jar"]',
+        'CMD ["java", "-Dserver.port=8080", "-jar", "/app/app.jar"]',
       ].join("\n"),
     };
   }
@@ -1005,16 +1040,77 @@ export function generateFrameworkDockerfile(buildContext: string): {
       framework: "Auto-detected (Java / Gradle)",
       containerPort: 8080,
       dockerfile: [
-        "FROM gradle:8-jdk21-alpine AS builder",
+        "FROM gradle:8-jdk21 AS builder",
         "WORKDIR /app",
         "COPY . .",
-        "RUN gradle bootJar --no-daemon -x test || gradle build --no-daemon -x test",
+        "RUN gradle bootJar --no-daemon || gradle build -x test --no-daemon",
         "",
         "FROM eclipse-temurin:21-jre-alpine",
         "WORKDIR /app",
         "COPY --from=builder /app/build/libs/*.jar /app/app.jar",
         "EXPOSE 8080",
-        'CMD ["java", "-jar", "/app/app.jar"]',
+        'CMD ["java", "-Dserver.port=8080", "-jar", "/app/app.jar"]',
+      ].join("\n"),
+    };
+  }
+
+  // Go
+  if (fs.existsSync(path.join(buildContext, "go.mod"))) {
+    return {
+      label: "Go",
+      framework: "Auto-detected (Go)",
+      containerPort: 8080,
+      dockerfile: [
+        "FROM golang:1.22-alpine AS builder",
+        "ENV GOTOOLCHAIN=auto",
+        "WORKDIR /app",
+        "COPY go.* ./",
+        "RUN go mod download",
+        "COPY . .",
+        "RUN CGO_ENABLED=0 GOOS=linux go build -o /app/server .",
+        "",
+        "FROM alpine:latest",
+        "RUN apk add --no-cache ca-certificates",
+        "WORKDIR /app",
+        "COPY --from=builder /app/server /app/server",
+        "ENV PORT=8080",
+        "EXPOSE 8080",
+        'CMD ["/app/server"]',
+      ].join("\n"),
+    };
+  }
+
+  // Rust
+  const cargoTomlPath = path.join(buildContext, "Cargo.toml");
+  if (fs.existsSync(cargoTomlPath)) {
+    let binName = "";
+    try {
+      const cargo = fs.readFileSync(cargoTomlPath, "utf8");
+      const nameMatch = cargo.match(/^\s*name\s*=\s*["']([^"']+)["']/m);
+      if (nameMatch?.[1]) binName = nameMatch[1];
+    } catch {
+      binName = "";
+    }
+    return {
+      label: "Rust",
+      framework: "Auto-detected (Rust)",
+      containerPort: 8080,
+      dockerfile: [
+        "FROM rust:1.80-slim AS builder",
+        "WORKDIR /app",
+        "COPY . .",
+        "RUN cargo build --release",
+        binName
+          ? `RUN cp /app/target/release/${binName} /app/server`
+          : 'RUN BIN=$(find /app/target/release -maxdepth 1 -type f -executable | head -n1) && cp "$BIN" /app/server',
+        "",
+        "FROM debian:bookworm-slim",
+        "RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*",
+        "WORKDIR /app",
+        "COPY --from=builder /app/server /app/server",
+        "ENV HOST=0.0.0.0 PORT=8080",
+        "EXPOSE 8080",
+        'CMD ["/app/server"]',
       ].join("\n"),
     };
   }
@@ -1023,6 +1119,7 @@ export function generateFrameworkDockerfile(buildContext: string): {
   const hasArtisan = fs.existsSync(path.join(buildContext, "artisan"));
   const hasComposer = fs.existsSync(path.join(buildContext, "composer.json"));
   const hasPhp =
+    hasComposer ||
     fs.existsSync(path.join(buildContext, "index.php")) ||
     rootEntries.some((f) => f.toLowerCase().endsWith(".php"));
 
@@ -1066,64 +1163,9 @@ export function generateFrameworkDockerfile(buildContext: string): {
     };
   }
 
-  // Go
-  if (fs.existsSync(path.join(buildContext, "go.mod"))) {
-    return {
-      label: "Go",
-      framework: "Auto-detected (Go)",
-      containerPort: 8080,
-      dockerfile: [
-        "FROM golang:1.23-alpine AS builder",
-        "WORKDIR /app",
-        "COPY go.* ./",
-        "RUN go mod download",
-        "COPY . .",
-        "RUN CGO_ENABLED=0 GOOS=linux go build -o /server .",
-        "",
-        "FROM alpine:latest",
-        "RUN apk add --no-cache ca-certificates",
-        "WORKDIR /app",
-        "COPY --from=builder /server /app/server",
-        "EXPOSE 8080",
-        'CMD ["/app/server"]',
-      ].join("\n"),
-    };
-  }
-
-  // Rust
-  const cargoTomlPath = path.join(buildContext, "Cargo.toml");
-  if (fs.existsSync(cargoTomlPath)) {
-    let binName = "";
-    try {
-      const cargo = fs.readFileSync(cargoTomlPath, "utf8");
-      const nameMatch = cargo.match(/^\s*name\s*=\s*["']([^"']+)["']/m);
-      if (nameMatch?.[1]) binName = nameMatch[1];
-    } catch {
-      binName = "";
-    }
-    return {
-      label: "Rust",
-      framework: "Auto-detected (Rust)",
-      containerPort: 8080,
-      dockerfile: [
-        "FROM rust:1-slim AS builder",
-        "WORKDIR /app",
-        "COPY . .",
-        "RUN cargo build --release",
-        binName
-          ? `RUN cp /app/target/release/${binName} /app/server`
-          : 'RUN BIN=$(find /app/target/release -maxdepth 1 -type f -executable | head -n1) && cp "$BIN" /app/server',
-        "",
-        "FROM debian:bookworm-slim",
-        "RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*",
-        "WORKDIR /app",
-        "COPY --from=builder /app/server /app/server",
-        "ENV HOST=0.0.0.0 PORT=8080",
-        "EXPOSE 8080",
-        'CMD ["/app/server"]',
-      ].join("\n"),
-    };
-  }
+  // Node.js / JS / TS Frameworks (package.json, Deno, JS entry)
+  const jsResult = detectJsOrTsStack(buildContext);
+  if (jsResult) return jsResult;
 
   // Ruby / Rails
   const gemfilePath = path.join(buildContext, "Gemfile");
@@ -1220,9 +1262,17 @@ export async function ensureBuildDockerignore(
   targetDir: string,
 ): Promise<"created" | "appended" | "unchanged"> {
   const dockerignorePath = path.join(targetDir, ".dockerignore");
+  const requiredRules = [
+    "**/node_modules",
+    ".git",
+    "**/__pycache__",
+    "**/.venv",
+    "!.env.local",
+  ];
+
   if (!fs.existsSync(dockerignorePath)) {
     await fsp.mkdir(targetDir, { recursive: true });
-    await fsp.writeFile(dockerignorePath, "**/node_modules\n.git\n!.env.local\n", "utf8");
+    await fsp.writeFile(dockerignorePath, `${requiredRules.join("\n")}\n`, "utf8");
     return "created";
   }
 
@@ -1235,15 +1285,11 @@ export async function ensureBuildDockerignore(
   );
 
   const missing: string[] = [];
-  if (!existingLines.has("**/node_modules")) {
-    missing.push("**/node_modules");
-  }
-  if (!existingLines.has(".git") && !existingLines.has("**/.git")) {
-    missing.push(".git");
-  }
-  if (!existingLines.has("!.env.local")) {
-    missing.push("!.env.local");
-  }
+  if (!existingLines.has("**/node_modules")) missing.push("**/node_modules");
+  if (!existingLines.has(".git") && !existingLines.has("**/.git")) missing.push(".git");
+  if (!existingLines.has("**/__pycache__")) missing.push("**/__pycache__");
+  if (!existingLines.has("**/.venv")) missing.push("**/.venv");
+  if (!existingLines.has("!.env.local")) missing.push("!.env.local");
 
   if (missing.length === 0) {
     return "unchanged";

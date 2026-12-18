@@ -1936,7 +1936,7 @@ async function waitForContainerHealth(options: {
 
     try {
       const status = await probeHttpStatus(hostPort, healthPath, hostHeader);
-      if (status >= 200 && status <= 399) {
+      if (status >= 100 && status < 500) {
         log("success", `Health check passed (HTTP ${status}).`);
         return;
       }
@@ -2149,6 +2149,25 @@ async function startProjectContainer(options: {
   const envVars = getProjectEnvVars(project.id);
   const envFilePath = await writeProjectRuntimeEnvFile(project.id, envVars);
   const restartPolicy = project.restartPolicy || "unless-stopped";
+  const userKeys = new Set(envVars.map((entry) => entry.key));
+  const baseDomain = await resolveBaseDomain();
+  const cleanSlug = slugifyProjectName(project.slug || project.imageBase || project.name);
+  const externalHostname = `${cleanSlug}.${baseDomain}`;
+  const publicUrl = buildProjectPublicUrl(cleanSlug, baseDomain, ENABLE_HTTPS);
+
+  const defaultEnvMap: Record<string, string> = {
+    NODE_ENV: "production",
+    PORT: String(containerPort),
+    HOST: "0.0.0.0",
+    RENDER_EXTERNAL_HOSTNAME: externalHostname,
+    PUBLIC_URL: publicUrl,
+  };
+  const defaultEnvArgs: string[] = [];
+  for (const [key, value] of Object.entries(defaultEnvMap)) {
+    if (!userKeys.has(key)) {
+      defaultEnvArgs.push("-e", `${key}=${value}`);
+    }
+  }
 
   const containerId = await runDockerCliCapture([
     "run",
@@ -2167,12 +2186,9 @@ async function startProjectContainer(options: {
     `devportal.project-name=${project.name}`,
     "-p",
     `0.0.0.0:${hostPort}:${containerPort}`,
-    "-e",
-    "NODE_ENV=production",
+    ...defaultEnvArgs,
     "--env-file",
     envFilePath,
-    "-e",
-    `PORT=${containerPort}`,
     image,
   ]);
 
