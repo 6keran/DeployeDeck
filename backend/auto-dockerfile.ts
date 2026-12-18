@@ -136,6 +136,35 @@ export function hasRootProjectFiles(dir: string): boolean {
   });
 }
 
+export function detectFullStackMonorepo(
+  rootContext: string,
+): { frontendDir: string; backendDir: string } | null {
+  let dirents: fs.Dirent[] = [];
+  try {
+    dirents = fs.readdirSync(rootContext, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+
+  const dirs = dirents.filter((d) => d.isDirectory() && !d.name.startsWith(".")).map((d) => d.name);
+  const findDirWithPkg = (candidates: string[]): string | null => {
+    for (const candidate of candidates) {
+      const match = dirs.find((d) => d.toLowerCase() === candidate);
+      if (match && fs.existsSync(path.join(rootContext, match, "package.json"))) {
+        return match;
+      }
+    }
+    return null;
+  };
+
+  const frontendDir = findDirWithPkg(["client", "frontend"]);
+  const backendDir = findDirWithPkg(["server", "backend"]);
+  if (frontendDir && backendDir) {
+    return { frontendDir, backendDir };
+  }
+  return null;
+}
+
 export function detectProjectSubfolder(
   rootContext: string,
 ): { subfolderPath: string; relativeName: string } | null {
@@ -667,6 +696,129 @@ function detectJsOrTsStack(buildContext: string): {
   return null;
 }
 
+function detectFullStackMonorepoDockerfile(buildContext: string): {
+  label: string;
+  framework: string;
+  dockerfile: string;
+  containerPort: number;
+  notes?: string[];
+} | null {
+  const monorepo = detectFullStackMonorepo(buildContext);
+  if (!monorepo) return null;
+
+  // If root itself is already a standalone Next.js/Vite/React app (not a monorepo coordinator), let JS/TS stack handle it.
+  const rootPkgPath = path.join(buildContext, "package.json");
+  if (fs.existsSync(rootPkgPath)) {
+    try {
+      const rootPkg = JSON.parse(readTextNormalized(rootPkgPath)) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      const rootDeps = { ...(rootPkg.dependencies || {}), ...(rootPkg.devDependencies || {}) };
+      if (
+        rootDeps.next ||
+        rootDeps.vite ||
+        rootDeps["react-scripts"] ||
+        rootDeps["@sveltejs/kit"] ||
+        rootDeps.nuxt
+      ) {
+        return null;
+      }
+    } catch {
+      // Ignore unreadable root package.json.
+    }
+  }
+
+  const { frontendDir, backendDir } = monorepo;
+  const backendAbs = path.join(buildContext, backendDir);
+  let backendPkg: { main?: string; scripts?: Record<string, string> } = {};
+  try {
+    backendPkg = JSON.parse(readTextNormalized(path.join(backendAbs, "package.json"))) as typeof backendPkg;
+  } catch {
+    backendPkg = {};
+  }
+
+  const backendEntry =
+    ["index.js", "server.js", "app.js"].find((f) => fs.existsSync(path.join(backendAbs, f))) ||
+    (backendPkg.main && fs.existsSync(path.join(backendAbs, backendPkg.main))
+      ? backendPkg.main.replace(/^\.\//, "")
+      : null) ||
+    "index.js";
+
+  const backendStartCmd = backendPkg.scripts?.start
+    ? "PORT=4000 npm start"
+    : `PORT=4000 node /app/server/${backendEntry}`;
+
+  const nginxConf = [
+    "server {",
+    "    listen 80;",
+    "    root /usr/share/nginx/html;",
+    "    index index.html;",
+    "",
+    "    location /socket.io/ {",
+    "        proxy_pass http://127.0.0.1:4000;",
+    "        proxy_http_version 1.1;",
+    "        proxy_set_header Upgrade $http_upgrade;",
+    '        proxy_set_header Connection "upgrade";',
+    "        proxy_set_header Host $host;",
+    "        proxy_set_header X-Real-IP $remote_addr;",
+    "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
+    "    }",
+    "",
+    "    location /api/ {",
+    "        proxy_pass http://127.0.0.1:4000;",
+    "        proxy_http_version 1.1;",
+    "        proxy_set_header Host $host;",
+    "        proxy_set_header X-Real-IP $remote_addr;",
+    "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
+    "    }",
+    "",
+    "    location / {",
+    "        try_files $uri $uri/ /index.html;",
+    "    }",
+    "}",
+  ].join("\\n");
+
+  const lines = [
+    "FROM node:22-alpine AS frontend-builder",
+    "WORKDIR /app/frontend",
+    `COPY ${frontendDir}/package*.json ./`,
+    "RUN npm ci || npm install",
+    `COPY ${frontendDir}/ .`,
+    "RUN npm run build",
+    'RUN mkdir -p /app/frontend-out && if [ -d /app/frontend/dist ]; then cp -r /app/frontend/dist/. /app/frontend-out/; elif [ -d /app/frontend/build ]; then cp -r /app/frontend/build/. /app/frontend-out/; else echo "Missing frontend dist/ or build/ directory" >&2; exit 1; fi',
+    "",
+    "FROM node:22-alpine",
+    "RUN apk add --no-cache nginx && mkdir -p /run/nginx /etc/nginx/http.d",
+    "WORKDIR /app/server",
+    `COPY ${backendDir}/package*.json ./`,
+    "RUN npm ci || npm install",
+    `COPY ${backendDir}/ .`,
+  ];
+
+  if (backendPkg.scripts?.build) {
+    lines.push("RUN npm run build");
+  }
+
+  lines.push(
+    "COPY --from=frontend-builder /app/frontend-out /usr/share/nginx/html",
+    `RUN printf '${nginxConf}\\n' > /etc/nginx/http.d/default.conf`,
+    "ENV PORT=4000",
+    "EXPOSE 80",
+    `CMD ["sh", "-c", "${backendStartCmd} & nginx -g 'daemon off;'"]`,
+  );
+
+  return {
+    label: "Full-Stack Monorepo (Client + Server)",
+    framework: "Auto-detected (Full-Stack Monorepo (Client + Server))",
+    containerPort: 80,
+    dockerfile: lines.join("\n"),
+    notes: [
+      `Auto-detected split monorepo (${frontendDir}/ + ${backendDir}/) — building frontend into Nginx and running backend on port 4000.`,
+    ],
+  };
+}
+
 export function generateFrameworkDockerfile(buildContext: string): {
   label: string;
   framework: string;
@@ -674,6 +826,9 @@ export function generateFrameworkDockerfile(buildContext: string): {
   containerPort: number;
   notes?: string[];
 } {
+  const monorepoResult = detectFullStackMonorepoDockerfile(buildContext);
+  if (monorepoResult) return monorepoResult;
+
   const jsResult = detectJsOrTsStack(buildContext);
   if (jsResult) return jsResult;
 
@@ -1070,7 +1225,7 @@ export async function resolveAutoFallbackDockerfile(options: {
   let targetContext = buildContext;
   const prefixNotes: string[] = [];
 
-  if (isDefaultRoot && !hasRootProjectFiles(targetContext)) {
+  if (isDefaultRoot && !hasRootProjectFiles(targetContext) && !detectFullStackMonorepo(targetContext)) {
     const sub = detectProjectSubfolder(targetContext);
     if (sub) {
       targetContext = sub.subfolderPath;
@@ -1124,7 +1279,8 @@ export async function resolveDeploymentDockerfile(options: {
     isDefaultRoot &&
     !rootExistingDockerfile &&
     !trimmedCustom &&
-    !hasRootProjectFiles(effectiveContext)
+    !hasRootProjectFiles(effectiveContext) &&
+    !detectFullStackMonorepo(effectiveContext)
   ) {
     const sub = detectProjectSubfolder(effectiveContext);
     if (sub) {
