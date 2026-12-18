@@ -2714,7 +2714,15 @@ async function executeDeployment(deploymentId: number): Promise<void> {
     log("info", "==> [4/7] Building Docker image");
     const resolvedWorkspace = workspace;
     const writeBuildEnvFiles = async (targetCtx: string) => {
-      if (projectEnvVars.length === 0) return;
+      if (projectEnvVars.length === 0) {
+        const hasAnyEnvFile = fs.readdirSync(targetCtx).some((f) => f.startsWith(".env"));
+        if (!hasAnyEnvFile) {
+          const emptyEnvPath = path.join(targetCtx, ".env.local");
+          await fsp.writeFile(emptyEnvPath, "", { encoding: "utf8", mode: 0o600 });
+          await fsp.chmod(emptyEnvPath, 0o600).catch(() => undefined);
+        }
+        return;
+      }
       const envContent = formatDotEnvLocal(projectEnvVars);
       const buildEnvPath = path.join(targetCtx, ".env.local");
       await fsp.writeFile(buildEnvPath, envContent, { encoding: "utf8", mode: 0o600 });

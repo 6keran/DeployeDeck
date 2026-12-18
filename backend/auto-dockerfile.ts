@@ -785,6 +785,7 @@ function detectFullStackMonorepoDockerfile(buildContext: string): {
     `COPY ${frontendDir}/package*.json ./`,
     "RUN npm ci || npm install",
     `COPY ${frontendDir}/ .`,
+    "COPY .env* ./",
     "RUN npm run build",
     'RUN mkdir -p /app/frontend-out && if [ -d /app/frontend/dist ]; then cp -r /app/frontend/dist/. /app/frontend-out/; elif [ -d /app/frontend/build ]; then cp -r /app/frontend/build/. /app/frontend-out/; else echo "Missing frontend dist/ or build/ directory" >&2; exit 1; fi',
     "",
@@ -1221,7 +1222,7 @@ export async function ensureBuildDockerignore(
   const dockerignorePath = path.join(targetDir, ".dockerignore");
   if (!fs.existsSync(dockerignorePath)) {
     await fsp.mkdir(targetDir, { recursive: true });
-    await fsp.writeFile(dockerignorePath, "**/node_modules\n.git\n", "utf8");
+    await fsp.writeFile(dockerignorePath, "**/node_modules\n.git\n!.env.local\n", "utf8");
     return "created";
   }
 
@@ -1239,6 +1240,9 @@ export async function ensureBuildDockerignore(
   }
   if (!existingLines.has(".git") && !existingLines.has("**/.git")) {
     missing.push(".git");
+  }
+  if (!existingLines.has("!.env.local")) {
+    missing.push("!.env.local");
   }
 
   if (missing.length === 0) {
