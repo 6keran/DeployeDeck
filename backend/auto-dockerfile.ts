@@ -1215,6 +1215,41 @@ export function generateFrameworkDockerfile(buildContext: string): {
   );
 }
 
+export async function ensureBuildDockerignore(
+  targetDir: string,
+): Promise<"created" | "appended" | "unchanged"> {
+  const dockerignorePath = path.join(targetDir, ".dockerignore");
+  if (!fs.existsSync(dockerignorePath)) {
+    await fsp.mkdir(targetDir, { recursive: true });
+    await fsp.writeFile(dockerignorePath, "**/node_modules\n.git\n", "utf8");
+    return "created";
+  }
+
+  const raw = readTextNormalized(dockerignorePath);
+  const existingLines = new Set(
+    raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean),
+  );
+
+  const missing: string[] = [];
+  if (!existingLines.has("**/node_modules")) {
+    missing.push("**/node_modules");
+  }
+  if (!existingLines.has(".git") && !existingLines.has("**/.git")) {
+    missing.push(".git");
+  }
+
+  if (missing.length === 0) {
+    return "unchanged";
+  }
+
+  const prefix = raw.length === 0 || raw.endsWith("\n") ? "" : "\n";
+  await fsp.writeFile(dockerignorePath, `${raw}${prefix}${missing.join("\n")}\n`, "utf8");
+  return "appended";
+}
+
 export async function resolveAutoFallbackDockerfile(options: {
   buildContext: string;
   dockerfileName?: string;

@@ -14,7 +14,11 @@ import Docker from "dockerode";
 import Database from "better-sqlite3";
 import { simpleGit } from "simple-git";
 import { Server as SocketIOServer } from "socket.io";
-import { resolveAutoFallbackDockerfile, resolveDeploymentDockerfile } from "./auto-dockerfile";
+import {
+  ensureBuildDockerignore,
+  resolveAutoFallbackDockerfile,
+  resolveDeploymentDockerfile,
+} from "./auto-dockerfile";
 import {
   buildPortalPublicUrl,
   buildProjectPublicUrl,
@@ -2729,6 +2733,16 @@ async function executeDeployment(deploymentId: number): Promise<void> {
 
     const image = deployment.image || `${project.imageBase}:v${deploymentId}`;
     const runDockerBuild = async (targetCtx: string, targetDockerfile: string) => {
+      const ignoreStatus = await ensureBuildDockerignore(targetCtx);
+      if (targetCtx !== resolvedWorkspace) {
+        await ensureBuildDockerignore(resolvedWorkspace);
+      }
+      if (ignoreStatus === "created") {
+        log("info", "Created .dockerignore (**/node_modules, .git) for clean Linux build.");
+      } else if (ignoreStatus === "appended") {
+        log("info", "Appended **/node_modules to existing .dockerignore.");
+      }
+
       const buildArgs = [
         "build",
         ...(noCache ? ["--no-cache"] : []),
