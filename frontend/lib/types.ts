@@ -78,6 +78,24 @@ export interface AuthStatusResponse {
   user: AuthUser | null;
 }
 
+export interface GitHubConnectionStatus {
+  connected: boolean;
+  username?: string;
+  avatarUrl?: string;
+  oauthConfigured?: boolean;
+}
+
+export interface GitHubRepoItem {
+  id: number;
+  name: string;
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+  clone_url: string;
+  html_url: string;
+  updated_at: string;
+}
+
 export interface ContainerStats {
   cpuPerc: string;
   memUsage: string;

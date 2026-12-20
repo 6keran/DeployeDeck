@@ -8,6 +8,8 @@ import type {
   DeploymentLogsResponse,
   DomainVerifyResponse,
   EnvVar,
+  GitHubConnectionStatus,
+  GitHubRepoItem,
   NotificationItem,
   NotificationWebhook,
   Project,
@@ -158,6 +160,14 @@ export const api = {
   logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
 
   getMe: () => request<{ user: AuthUser }>("/api/auth/me"),
+
+  getGitHubStatus: () => request<GitHubConnectionStatus>("/api/github/status"),
+
+  getGitHubRepos: () => request<GitHubRepoItem[]>("/api/github/repos"),
+
+  disconnectGitHub: () => request<{ ok: boolean }>("/api/github/disconnect", { method: "POST" }),
+
+  getGitHubConnectUrl: () => `${getApiBase()}/api/github/connect`,
 
   getStats: () => request<ServerStats>("/api/stats"),
 

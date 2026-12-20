@@ -12,6 +12,7 @@ import crypto from "crypto";
 import { spawn } from "child_process";
 import Docker from "dockerode";
 import Database from "better-sqlite3";
+import bcrypt from "bcryptjs";
 import { simpleGit } from "simple-git";
 import { Server as SocketIOServer } from "socket.io";
 import {
@@ -48,6 +49,11 @@ const DOCKER_SOCKET = process.env.DOCKER_SOCKET || "/var/run/docker.sock";
 const PORT_RANGE_START = Number(process.env.PORT_RANGE_START || 8001);
 const PORT_RANGE_END = Number(process.env.PORT_RANGE_END || 8010);
 const GITHUB_TOKEN = (process.env.GITHUB_TOKEN || "").trim();
+const GITHUB_CLIENT_ID = (process.env.GITHUB_CLIENT_ID || "").trim();
+const GITHUB_CLIENT_SECRET = (process.env.GITHUB_CLIENT_SECRET || "").trim();
+const GITHUB_CALLBACK_URL = (
+  process.env.GITHUB_CALLBACK_URL || "https://ddeck.duckdns.org/api/github/callback"
+).trim();
 const GITHUB_WEBHOOK_SECRET = (process.env.GITHUB_WEBHOOK_SECRET || "").trim();
 const KEEP_WORKSPACES = process.env.KEEP_WORKSPACES === "true";
 const GITHUB_CACHE_TTL_MS = Number(process.env.GITHUB_CACHE_TTL_MS || 60_000);
@@ -178,6 +184,19 @@ db.exec(`
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
   );
 
+  CREATE TABLE IF NOT EXISTS github_connections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL DEFAULT 0,
+    github_user_id TEXT,
+    username TEXT NOT NULL,
+    avatar_url TEXT,
+    access_token TEXT NOT NULL,
+    scope TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(user_id)
+  );
+
   CREATE INDEX IF NOT EXISTS idx_project_analytics_project_time
     ON project_analytics(project_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_project_domains_project
@@ -254,6 +273,12 @@ app.set("trust proxy", 1);
 const AUTH_COOKIE_NAME = "deploydeck_session";
 const AUTH_COOKIE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
 const AUTH_SECRET_FILE = path.join(DATA_DIR, "auth-secret.txt");
+const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || "admin").trim();
+const ADMIN_PASSWORD_ENV = (process.env.ADMIN_PASSWORD || "").trim();
+const DEV_FALLBACK_PASSWORD = "admin";
+const HAS_EXPLICIT_ENV_ADMIN = Boolean(
+  process.env.ADMIN_USERNAME?.trim() || process.env.ADMIN_PASSWORD?.trim(),
+);
 
 function loadOrCreateJwtSecret(): string {
   const envSecret = (process.env.JWT_SECRET || "").trim();
@@ -285,14 +310,48 @@ function hashPassword(password: string): string {
   return `scrypt:${salt}:${derived}`;
 }
 
+function timingSafeTextEqual(a: string, b: string): boolean {
+  const hashA = crypto.createHash("sha256").update(a).digest();
+  const hashB = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
 function verifyPassword(password: string, stored: string): boolean {
+  if (/^\$2[aby]\$\d{2}\$/.test(stored)) {
+    try {
+      return bcrypt.compareSync(password, stored);
+    } catch {
+      return false;
+    }
+  }
   const parts = stored.split(":");
-  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
-  const [, salt, expectedHex] = parts;
-  if (!salt || !expectedHex) return false;
-  const expectedBuf = Buffer.from(expectedHex, "hex");
-  const actualBuf = crypto.scryptSync(password, salt, expectedBuf.length);
-  return actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
+  if (parts.length === 3 && parts[0] === "scrypt") {
+    const [, salt, expectedHex] = parts;
+    if (!salt || !expectedHex) return false;
+    const expectedBuf = Buffer.from(expectedHex, "hex");
+    const actualBuf = crypto.scryptSync(password, salt, expectedBuf.length);
+    return actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
+  }
+  return timingSafeTextEqual(password, stored);
+}
+
+function authenticateEnvAdmin(username: string, password: string): AuthUser | null {
+  if (!HAS_EXPLICIT_ENV_ADMIN && userCount() > 0) {
+    return null;
+  }
+  const expectedPassword = ADMIN_PASSWORD_ENV || DEV_FALLBACK_PASSWORD;
+  if (
+    username.trim().toLowerCase() !== ADMIN_USERNAME.toLowerCase() ||
+    !verifyPassword(password, expectedPassword)
+  ) {
+    return null;
+  }
+  return {
+    id: 0,
+    username: ADMIN_USERNAME,
+    role: "admin",
+    createdAt: new Date(0).toISOString(),
+  };
 }
 
 function base64UrlEncode(input: Buffer | string): string {
@@ -344,7 +403,13 @@ function verifyJwt(token: string): { sub: number; username: string; role: string
       role?: string;
       exp?: number;
     };
-    if (!parsed.sub || !parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+    if (
+      parsed.sub === undefined ||
+      parsed.sub === null ||
+      !Number.isFinite(Number(parsed.sub)) ||
+      !parsed.exp ||
+      parsed.exp < Math.floor(Date.now() / 1000)
+    ) {
       return null;
     }
     return {
@@ -390,6 +455,20 @@ function getAuthenticatedUserFromHeaders(
   if (!token) return null;
   const claims = verifyJwt(token);
   if (!claims) return null;
+  if (claims.sub === 0) {
+    if (
+      (HAS_EXPLICIT_ENV_ADMIN || userCount() === 0) &&
+      claims.username.toLowerCase() === ADMIN_USERNAME.toLowerCase()
+    ) {
+      return {
+        id: 0,
+        username: ADMIN_USERNAME,
+        role: claims.role || "admin",
+        createdAt: new Date(0).toISOString(),
+      };
+    }
+    return null;
+  }
   const user = db
     .prepare("SELECT id, username, role, created_at AS createdAt FROM users WHERE id = ?")
     .get(claims.sub) as AuthUser | undefined;
@@ -432,6 +511,7 @@ app.use("/api", (req: Request & { authUser?: AuthUser }, res, next) => {
     req.method === "OPTIONS" ||
     req.path === "/health" ||
     req.path.startsWith("/auth/") ||
+    req.path === "/github/callback" ||
     req.path.startsWith("/webhooks/") ||
     req.path === "/analytics/collect"
   ) {
@@ -1120,7 +1200,8 @@ async function fetchLatestCommits(
     "User-Agent": "DeployDeck-Portal",
     "X-GitHub-Api-Version": "2022-11-28",
   };
-  if (GITHUB_TOKEN) headers.Authorization = `Bearer ${GITHUB_TOKEN}`;
+  const ghToken = getGitHubAccessToken();
+  if (ghToken) headers.Authorization = `Bearer ${ghToken}`;
 
   let response: globalThis.Response;
   try {
@@ -2080,7 +2161,7 @@ function buildRedactionList(values: string[]): string[] {
 }
 
 function redactSecrets(text: string, secretValues: string[]): string {
-  let result = text;
+  let result = text.replace(/https:\/\/[^@\s"'`]+@github\.com\//gi, "https://github.com/");
   for (const secret of secretValues) {
     if (result.includes(secret)) {
       result = result.split(secret).join("[REDACTED]");
@@ -2516,11 +2597,13 @@ async function executeDeployment(deploymentId: number): Promise<void> {
   }
 
   const projectEnvVars = getProjectEnvVars(project.id);
-  const secretValues = buildRedactionList(projectEnvVars.map((entry) => entry.value));
-  const logger = createDeploymentLogger(
-    deployment,
-    projectEnvVars.map((entry) => entry.value),
-  );
+  const ghToken = getGitHubAccessToken();
+  const rawSecrets = [
+    ...projectEnvVars.map((entry) => entry.value),
+    ...(ghToken ? [ghToken] : []),
+  ];
+  const secretValues = buildRedactionList(rawSecrets);
+  const logger = createDeploymentLogger(deployment, rawSecrets);
   const log = logger.log;
   let workspace: string | null = null;
 
@@ -2554,6 +2637,10 @@ async function executeDeployment(deploymentId: number): Promise<void> {
     const parsedRepo = normalizeGitHubUrl(project.repoUrl);
     if (!parsedRepo) throw new Error("The project has an invalid GitHub repository URL.");
 
+    const cloneRepoUrl = ghToken
+      ? `https://x-access-token:${ghToken}@github.com/${parsedRepo.owner}/${parsedRepo.repo}.git`
+      : parsedRepo.repoUrl;
+
     workspace = path.join(WORKSPACES_DIR, `deploy-${deploymentId}`);
     await fsp.rm(workspace, { recursive: true, force: true });
     await fsp.mkdir(workspace, { recursive: true });
@@ -2561,7 +2648,7 @@ async function executeDeployment(deploymentId: number): Promise<void> {
     const cloneDefaultBranch = async () => {
       await fsp.rm(workspace!, { recursive: true, force: true });
       await fsp.mkdir(workspace!, { recursive: true });
-      await runStreamingCommand("git", ["clone", "--depth", "1", parsedRepo.repoUrl, workspace!], {
+      await runStreamingCommand("git", ["clone", "--depth", "1", cloneRepoUrl, workspace!], {
         cwd: WORKSPACES_DIR,
         log,
         env: { GIT_TERMINAL_PROMPT: "0" },
@@ -2581,7 +2668,7 @@ async function executeDeployment(deploymentId: number): Promise<void> {
             "--branch",
             requestedBranch,
             "--single-branch",
-            parsedRepo.repoUrl,
+            cloneRepoUrl,
             workspace,
           ],
           {
@@ -2591,7 +2678,7 @@ async function executeDeployment(deploymentId: number): Promise<void> {
           },
         );
       } catch (cloneError) {
-        const cloneMsg = errorMessage(cloneError);
+        const cloneMsg = redactSecrets(errorMessage(cloneError), secretValues);
         if (
           /remote branch .* not found|could not find remote branch|did not match any file/i.test(
             cloneMsg,
@@ -2623,8 +2710,17 @@ async function executeDeployment(deploymentId: number): Promise<void> {
             // Keep existing branch metadata if revparse fails.
           }
         } else {
-          throw cloneError;
+          throw new Error(cloneMsg);
         }
+      }
+    }
+
+    if (ghToken) {
+      try {
+        const gitClean = simpleGit({ baseDir: workspace });
+        await gitClean.remote(["set-url", "origin", parsedRepo.repoUrl]);
+      } catch {
+        // Ignore remote reset errors if not needed.
       }
     }
 
@@ -3028,7 +3124,7 @@ app.get("/api/health", (_req, res) => {
 // Routes: authentication
 
 app.get("/api/auth/status", (req, res) => {
-  const initialized = userCount() > 0;
+  const initialized = HAS_EXPLICIT_ENV_ADMIN || userCount() > 0;
   const user = getAuthenticatedUserFromHeaders(req.headers.cookie, req.get("authorization"));
   res.json({ initialized, user });
 });
@@ -3072,29 +3168,37 @@ app.post(
 app.post(
   "/api/auth/login",
   asyncHandler(async (req, res) => {
-    if (userCount() === 0) {
-      throw new HttpError(400, "No admin account exists yet. Complete initial setup first.");
-    }
     const body = req.body as Record<string, unknown>;
     const username = String(body.username ?? "").trim();
     const password = String(body.password ?? "");
 
-    const row = db
-      .prepare(
-        "SELECT id, username, password_hash AS passwordHash, role, created_at AS createdAt FROM users WHERE username = ? COLLATE NOCASE",
-      )
-      .get(username) as (AuthUser & { passwordHash: string }) | undefined;
+    if (!username || !password) {
+      throw new HttpError(400, "Enter both username and password.");
+    }
 
-    if (!row || !verifyPassword(password, row.passwordHash)) {
+    let user: AuthUser | null = authenticateEnvAdmin(username, password);
+
+    if (!user && userCount() > 0) {
+      const row = db
+        .prepare(
+          "SELECT id, username, password_hash AS passwordHash, role, created_at AS createdAt FROM users WHERE username = ? COLLATE NOCASE",
+        )
+        .get(username) as (AuthUser & { passwordHash: string }) | undefined;
+
+      if (row && verifyPassword(password, row.passwordHash)) {
+        user = {
+          id: row.id,
+          username: row.username,
+          role: row.role,
+          createdAt: row.createdAt,
+        };
+      }
+    }
+
+    if (!user) {
       throw new HttpError(401, "Invalid username or password.");
     }
 
-    const user: AuthUser = {
-      id: row.id,
-      username: row.username,
-      role: row.role,
-      createdAt: row.createdAt,
-    };
     const token = signJwt({ sub: user.id, username: user.username, role: user.role });
     setSessionCookie(res, token);
     res.json({ user });
@@ -3114,6 +3218,311 @@ app.get("/api/auth/me", (req, res) => {
   }
   res.json({ user });
 });
+
+// Routes: GitHub OAuth & repository listing
+
+interface GitHubConnectionRow {
+  id: number;
+  userId: number;
+  githubUserId: string | null;
+  username: string;
+  avatarUrl: string | null;
+  accessToken: string;
+  scope: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const GITHUB_OAUTH_STATE_COOKIE = "deploydeck_gh_state";
+const githubOAuthStates = new Map<
+  string,
+  { userId: number; redirectOrigin: string; expiresAt: number }
+>();
+
+function pruneGitHubOAuthStates(): void {
+  const now = Date.now();
+  for (const [k, v] of githubOAuthStates) {
+    if (v.expiresAt <= now) githubOAuthStates.delete(k);
+  }
+}
+
+function getGitHubConnection(preferredUserId?: number): GitHubConnectionRow | undefined {
+  if (preferredUserId !== undefined) {
+    const exact = db
+      .prepare(
+        `SELECT id, user_id AS userId, github_user_id AS githubUserId, username, avatar_url AS avatarUrl,
+                access_token AS accessToken, scope, created_at AS createdAt, updated_at AS updatedAt
+         FROM github_connections WHERE user_id = ? LIMIT 1`,
+      )
+      .get(preferredUserId) as GitHubConnectionRow | undefined;
+    if (exact) return exact;
+  }
+  return db
+    .prepare(
+      `SELECT id, user_id AS userId, github_user_id AS githubUserId, username, avatar_url AS avatarUrl,
+              access_token AS accessToken, scope, created_at AS createdAt, updated_at AS updatedAt
+       FROM github_connections ORDER BY updated_at DESC LIMIT 1`,
+    )
+    .get() as GitHubConnectionRow | undefined;
+}
+
+function getGitHubAccessToken(preferredUserId?: number): string | null {
+  const conn = getGitHubConnection(preferredUserId);
+  return conn?.accessToken || GITHUB_TOKEN || null;
+}
+
+function resolveGitHubFrontendRedirectOrigin(req: Request): string {
+  const referer = req.get("referer") || "";
+  if (referer) {
+    try {
+      const parsed = new URL(referer);
+      return parsed.origin;
+    } catch {
+      // Ignore invalid referer.
+    }
+  }
+  return "";
+}
+
+app.get("/api/github/connect", (req: Request & { authUser?: AuthUser }, res) => {
+  if (!GITHUB_CLIENT_ID || !GITHUB_CLIENT_SECRET) {
+    throw new HttpError(
+      400,
+      "GitHub OAuth is not configured. Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in the backend .env file.",
+    );
+  }
+
+  pruneGitHubOAuthStates();
+  const state = crypto.randomBytes(24).toString("hex");
+  const userId = req.authUser?.id ?? 0;
+  const redirectOrigin = resolveGitHubFrontendRedirectOrigin(req);
+  githubOAuthStates.set(state, {
+    userId,
+    redirectOrigin,
+    expiresAt: Date.now() + 10 * 60_000,
+  });
+
+  const isSecure = process.env.COOKIE_SECURE === "true";
+  const cookieParts = [
+    `${GITHUB_OAUTH_STATE_COOKIE}=${encodeURIComponent(state)}`,
+    "Path=/",
+    "Max-Age=600",
+    "HttpOnly",
+    "SameSite=Lax",
+  ];
+  if (isSecure) cookieParts.push("Secure");
+  res.setHeader("Set-Cookie", cookieParts.join("; "));
+
+  const authUrl = new URL("https://github.com/login/oauth/authorize");
+  authUrl.searchParams.set("client_id", GITHUB_CLIENT_ID);
+  authUrl.searchParams.set("redirect_uri", GITHUB_CALLBACK_URL);
+  authUrl.searchParams.set("scope", "repo,read:user");
+  authUrl.searchParams.set("state", state);
+
+  res.redirect(authUrl.toString());
+});
+
+app.get(
+  "/api/github/callback",
+  asyncHandler(async (req, res) => {
+    const code = String(req.query.code ?? "").trim();
+    const state = String(req.query.state ?? "").trim();
+    const oauthError = String(req.query.error ?? "").trim();
+
+    pruneGitHubOAuthStates();
+    const stateEntry = state ? githubOAuthStates.get(state) : undefined;
+    if (state) githubOAuthStates.delete(state);
+
+    const cookieState = parseCookies(req.headers.cookie)[GITHUB_OAUTH_STATE_COOKIE] || "";
+    const isSecure = process.env.COOKIE_SECURE === "true";
+    res.setHeader(
+      "Set-Cookie",
+      `${GITHUB_OAUTH_STATE_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${isSecure ? "; Secure" : ""}`,
+    );
+
+    const redirectPrefix = stateEntry?.redirectOrigin || "";
+    const redirectWith = (query: string) => {
+      res.redirect(`${redirectPrefix}/projects?${query}`);
+    };
+
+    if (oauthError) {
+      redirectWith(`github_error=${encodeURIComponent(oauthError)}`);
+      return;
+    }
+
+    if (!code || !state || !stateEntry || (cookieState && cookieState !== state)) {
+      redirectWith("github_error=invalid_oauth_state");
+      return;
+    }
+
+    if (!GITHUB_CLIENT_ID || !GITHUB_CLIENT_SECRET) {
+      redirectWith("github_error=oauth_not_configured");
+      return;
+    }
+
+    const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "DeployDeck-Portal",
+      },
+      body: JSON.stringify({
+        client_id: GITHUB_CLIENT_ID,
+        client_secret: GITHUB_CLIENT_SECRET,
+        code,
+        redirect_uri: GITHUB_CALLBACK_URL,
+      }),
+      signal: AbortSignal.timeout(12_000),
+    });
+
+    const tokenPayload = (await tokenRes.json().catch(() => ({}))) as {
+      access_token?: string;
+      scope?: string;
+      error?: string;
+      error_description?: string;
+    };
+
+    if (!tokenRes.ok || !tokenPayload.access_token) {
+      const errMsg =
+        tokenPayload.error_description || tokenPayload.error || "token_exchange_failed";
+      redirectWith(`github_error=${encodeURIComponent(errMsg)}`);
+      return;
+    }
+
+    const userRes = await fetch("https://api.github.com/user", {
+      headers: {
+        Authorization: `Bearer ${tokenPayload.access_token}`,
+        Accept: "application/vnd.github+json",
+        "User-Agent": "DeployDeck-Portal",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      signal: AbortSignal.timeout(12_000),
+    });
+
+    if (!userRes.ok) {
+      redirectWith("github_error=github_user_fetch_failed");
+      return;
+    }
+
+    const ghUser = (await userRes.json()) as {
+      id?: number;
+      login?: string;
+      avatar_url?: string;
+    };
+    if (!ghUser.login) {
+      redirectWith("github_error=missing_github_username");
+      return;
+    }
+
+    const stamp = nowIso();
+    db.prepare(
+      `INSERT INTO github_connections (user_id, github_user_id, username, avatar_url, access_token, scope, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         github_user_id = excluded.github_user_id,
+         username = excluded.username,
+         avatar_url = excluded.avatar_url,
+         access_token = excluded.access_token,
+         scope = excluded.scope,
+         updated_at = excluded.updated_at`,
+    ).run(
+      stateEntry.userId,
+      ghUser.id ? String(ghUser.id) : null,
+      ghUser.login,
+      ghUser.avatar_url || null,
+      tokenPayload.access_token,
+      tokenPayload.scope || "repo,read:user",
+      stamp,
+      stamp,
+    );
+
+    commitCache.clear();
+    redirectWith("github=connected");
+  }),
+);
+
+app.get("/api/github/status", (req: Request & { authUser?: AuthUser }, res) => {
+  const conn = getGitHubConnection(req.authUser?.id);
+  const oauthConfigured = Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET);
+  if (!conn) {
+    res.json({ connected: false, oauthConfigured });
+    return;
+  }
+  res.json({
+    connected: true,
+    username: conn.username,
+    avatarUrl: conn.avatarUrl || undefined,
+    oauthConfigured,
+  });
+});
+
+app.post("/api/github/disconnect", (req: Request & { authUser?: AuthUser }, res) => {
+  const userId = req.authUser?.id ?? 0;
+  const result = db.prepare("DELETE FROM github_connections WHERE user_id = ?").run(userId);
+  if (result.changes === 0) {
+    db.prepare("DELETE FROM github_connections").run();
+  }
+  commitCache.clear();
+  res.json({ ok: true });
+});
+
+app.get(
+  "/api/github/repos",
+  asyncHandler(async (req: Request & { authUser?: AuthUser }, res) => {
+    const conn = getGitHubConnection(req.authUser?.id);
+    if (!conn?.accessToken) {
+      throw new HttpError(400, "GitHub account is not connected.");
+    }
+
+    const ghRes = await fetch(
+      "https://api.github.com/user/repos?sort=updated&per_page=100&affiliation=owner,collaborator,organization_member",
+      {
+        headers: {
+          Authorization: `Bearer ${conn.accessToken}`,
+          Accept: "application/vnd.github+json",
+          "User-Agent": "DeployDeck-Portal",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+
+    if (!ghRes.ok) {
+      if (ghRes.status === 401) {
+        throw new HttpError(
+          401,
+          "GitHub access token is invalid or revoked. Disconnect and reconnect your GitHub account.",
+        );
+      }
+      throw new HttpError(502, `GitHub repository fetch failed with status ${ghRes.status}.`);
+    }
+
+    const repos = (await ghRes.json()) as Array<{
+      id: number;
+      name: string;
+      full_name: string;
+      private: boolean;
+      default_branch: string;
+      clone_url: string;
+      html_url: string;
+      updated_at: string;
+    }>;
+
+    res.json(
+      repos.map((r) => ({
+        id: r.id,
+        name: r.name,
+        full_name: r.full_name,
+        private: Boolean(r.private),
+        default_branch: r.default_branch || "main",
+        clone_url: r.clone_url,
+        html_url: r.html_url,
+        updated_at: r.updated_at,
+      })),
+    );
+  }),
+);
 
 app.get(
   "/api/stats",

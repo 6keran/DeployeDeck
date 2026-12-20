@@ -20,15 +20,17 @@ import SettingsView from "@/views/settings-view";
 
 function PortalShell({
   user,
+  initialView = "dashboard",
   onLogout,
   onAuthExpired,
 }: {
   user: AuthUser;
+  initialView?: ViewId;
   onLogout: () => void;
   onAuthExpired: () => void;
 }) {
   const { socket, connected, connectionError } = useSocket();
-  const [view, setView] = useState<ViewId>("dashboard");
+  const [view, setView] = useState<ViewId>(initialView);
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [stats, setStats] = useState<ServerStats | null>(null);
@@ -176,7 +178,7 @@ function PortalShell({
   );
 }
 
-export default function PortalApp() {
+export default function PortalApp({ initialView = "dashboard" }: { initialView?: ViewId }) {
   const router = useRouter();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checking, setChecking] = useState(true);
@@ -191,20 +193,17 @@ export default function PortalApp() {
     setChecking(true);
     setAuthError(null);
     api
-      .getAuthStatus()
-      .then((status) => {
-        if (!status.initialized) {
-          router.replace("/setup");
-          return;
-        }
-        if (!status.user) {
-          router.replace("/login");
-          return;
-        }
-        setUser(status.user);
+      .getMe()
+      .then((res) => {
+        setUser(res.user);
         setChecking(false);
       })
       .catch((error) => {
+        if (error instanceof ApiError && error.status === 401) {
+          setUser(null);
+          router.replace("/login");
+          return;
+        }
         setAuthError(
           error instanceof Error ? error.message : "Could not reach DeployDeck backend API.",
         );
@@ -249,6 +248,7 @@ export default function PortalApp() {
       <ToastProvider>
         <PortalShell
           user={user}
+          initialView={initialView}
           onLogout={() => void handleLogout()}
           onAuthExpired={redirectToLogin}
         />

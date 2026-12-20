@@ -17,14 +17,10 @@ export default function LoginPage() {
   useEffect(() => {
     let cancelled = false;
     api
-      .getAuthStatus()
-      .then((status) => {
+      .getMe()
+      .then((res) => {
         if (cancelled) return;
-        if (!status.initialized) {
-          router.replace("/setup");
-          return;
-        }
-        if (status.user) {
+        if (res.user) {
           router.replace("/");
           return;
         }
@@ -95,7 +91,7 @@ export default function LoginPage() {
 
           <div>
             <label htmlFor="login-username" className="field-label">
-              Username
+              Username / ID
             </label>
             <input
               id="login-username"

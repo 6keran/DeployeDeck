@@ -81,6 +81,41 @@ export default function ProjectsView({
   }, [loadProjects]);
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const ghState = params.get("github");
+    const ghError = params.get("github_error");
+    if (ghState === "connected") {
+      setAddOpen(true);
+      pushToast({
+        type: "success",
+        title: "GitHub account connected",
+        message: "Select a repository from your GitHub account to import.",
+      });
+      params.delete("github");
+      const nextSearch = params.toString();
+      window.history.replaceState(
+        {},
+        "",
+        `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}`,
+      );
+    } else if (ghError) {
+      pushToast({
+        type: "error",
+        title: "GitHub connection failed",
+        message: ghError,
+      });
+      params.delete("github_error");
+      const nextSearch = params.toString();
+      window.history.replaceState(
+        {},
+        "",
+        `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}`,
+      );
+    }
+  }, [pushToast]);
+
+  useEffect(() => {
     if (!socket) return;
 
     const onDeploymentUpdate = (deployment: Deployment) => {
