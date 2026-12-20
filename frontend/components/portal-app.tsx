@@ -20,7 +20,7 @@ import SettingsView from "@/views/settings-view";
 
 function PortalShell({
   user,
-  initialView = "dashboard",
+  initialView = "projects",
   onLogout,
   onAuthExpired,
 }: {
@@ -124,10 +124,10 @@ function PortalShell({
         onLogout={onLogout}
       />
 
-      <div className="flex min-h-screen flex-col md:pl-[236px]">
+      <div className="flex min-h-screen flex-col">
         <Header
           view={view}
-          projectName={view === "projects" ? selectedProject?.name ?? null : null}
+          onNavigate={navigate}
           user={user}
           stats={stats}
           statsError={statsError}
@@ -139,7 +139,7 @@ function PortalShell({
         />
 
         <main id="main-content" className="flex-1 px-5 pb-16 pt-7 sm:px-8 lg:px-10">
-          <div className="mx-auto w-full max-w-[1480px]">
+          <div className="mx-auto w-full max-w-[1320px]">
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={contentKey}
@@ -178,7 +178,7 @@ function PortalShell({
   );
 }
 
-export default function PortalApp({ initialView = "dashboard" }: { initialView?: ViewId }) {
+export default function PortalApp({ initialView = "projects" }: { initialView?: ViewId }) {
   const router = useRouter();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checking, setChecking] = useState(true);

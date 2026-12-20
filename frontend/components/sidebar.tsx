@@ -246,18 +246,6 @@ export default function Sidebar({
 
   return (
     <>
-      <div className="fixed inset-y-0 left-0 z-40 hidden md:block">
-        <SidebarContent
-          view={view}
-          onNavigate={onNavigate}
-          stats={stats}
-          user={user}
-          connected={connected}
-          onCloseMobile={onCloseMobile}
-          onLogout={onLogout}
-        />
-      </div>
-
       {mobileOpen ? (
         <div className="fixed inset-0 z-[70] md:hidden">
           <button
