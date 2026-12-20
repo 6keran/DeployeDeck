@@ -76,13 +76,9 @@ export default function LogViewerModal({
 }) {
   const { socket } = useSocket();
   const [displayDeployment, setDisplayDeployment] = useState<Deployment | null>(deployment);
-  const [logMode, setLogMode] = useState<"build" | "runtime">("build");
   const [lines, setLines] = useState<DisplayLine[]>([]);
-  const [runtimeLines, setRuntimeLines] = useState<DisplayLine[]>([]);
   const [loading, setLoading] = useState(false);
-  const [runtimeLoading, setRuntimeLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -96,44 +92,8 @@ export default function LogViewerModal({
       : deployment ?? displayDeployment;
 
   useEffect(() => {
-    if (deployment) {
-      setDisplayDeployment(deployment);
-      setLogMode("build");
-      setRuntimeLines([]);
-      setRuntimeError(null);
-    }
+    if (deployment) setDisplayDeployment(deployment);
   }, [deployment]);
-
-  useEffect(() => {
-    if (!shown?.projectId || logMode !== "runtime") return;
-    let cancelled = false;
-    setRuntimeLoading(true);
-    setRuntimeError(null);
-
-    api
-      .getProjectRuntimeLogs(shown.projectId, 200)
-      .then((res) => {
-        if (cancelled) return;
-        if (res.error && !res.logs) {
-          setRuntimeError(res.error);
-          setRuntimeLines([]);
-        } else {
-          setRuntimeLines(parseSavedLogs(res.logs || ""));
-          if (res.error) setRuntimeError(res.error);
-        }
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setRuntimeError(error instanceof Error ? error.message : "Could not load runtime logs.");
-      })
-      .finally(() => {
-        if (!cancelled) setRuntimeLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [shown?.projectId, logMode, reloadTick]);
 
   useEffect(() => {
     if (!deployment) return;
@@ -229,12 +189,8 @@ export default function LogViewerModal({
     setAutoScroll(true);
   };
 
-  const activeLines = logMode === "build" ? lines : runtimeLines;
-  const activeLoading = logMode === "build" ? loading : runtimeLoading;
-  const activeError = logMode === "build" ? loadError : runtimeError;
-
   const copyLogs = useCallback(async () => {
-    const text = activeLines.map((line) => line.text).join("\n");
+    const text = lines.map((line) => line.text).join("\n");
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -249,48 +205,47 @@ export default function LogViewerModal({
     }
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1_800);
-  }, [activeLines]);
+  }, [lines]);
 
   const downloadLogs = () => {
     if (!shown) return;
-    const blob = new Blob([activeLines.map((line) => line.text).join("\n")], {
+    const blob = new Blob([lines.map((line) => line.text).join("\n")], {
       type: "text/plain;charset=utf-8",
     });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download =
-      logMode === "build" ? `deploy-${shown.id}.log` : `runtime-project-${shown.projectId}.log`;
+    anchor.download = `deploy-${shown.id}.log`;
     anchor.click();
     URL.revokeObjectURL(url);
   };
 
-  const isLive = logMode === "build" && (shown?.status === "queued" || shown?.status === "running");
+  const isLive = shown?.status === "queued" || shown?.status === "running";
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const visibleLines = normalizedQuery
-    ? activeLines
+    ? lines
         .map((line, index) => ({ line, lineNumber: index + 1 }))
         .filter((item) => item.line.text.toLowerCase().includes(normalizedQuery))
-    : activeLines.map((line, index) => ({ line, lineNumber: index + 1 }));
+    : lines.map((line, index) => ({ line, lineNumber: index + 1 }));
 
   return (
     <Modal
       open={open}
       onClose={onClose}
       labelledBy="deployment-log-title"
-      className="max-w-6xl overflow-hidden rounded-xl border border-line bg-panel"
+      className="max-w-6xl overflow-hidden rounded-xl border border-line bg-panel shadow-[0_40px_120px_rgba(0,0,0,0.75)]"
       closeOnBackdrop
     >
       <div className="flex max-h-[90vh] min-h-[55vh] flex-col">
         <div className="flex items-center gap-3 border-b border-line px-4 py-3">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-raised text-muted">
-            <Terminal className="h-4 w-4" strokeWidth={1.5} />
+            <Terminal className="h-4 w-4" strokeWidth={1.8} />
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <h2
                 id="deployment-log-title"
-                className="truncate text-[13px] font-medium text-fg"
+                className="truncate text-[13px] font-medium tracking-[-0.01em] text-fg"
               >
                 {shown ? shown.projectName : "Build logs"}
               </h2>
@@ -302,32 +257,6 @@ export default function LogViewerModal({
               {shown?.image || "deployment output"}
             </p>
           </div>
-          {shown ? (
-            <div className="inline-flex rounded-lg border border-line bg-[#0b0d10] p-0.5">
-              <button
-                type="button"
-                onClick={() => setLogMode("build")}
-                className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
-                  logMode === "build"
-                    ? "bg-white/[0.09] text-fg"
-                    : "text-dim hover:text-muted"
-                }`}
-              >
-                Build Logs
-              </button>
-              <button
-                type="button"
-                onClick={() => setLogMode("runtime")}
-                className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
-                  logMode === "runtime"
-                    ? "bg-white/[0.09] text-fg"
-                    : "text-dim hover:text-muted"
-                }`}
-              >
-                Runtime Logs
-              </button>
-            </div>
-          ) : null}
           {shown ? <StatusBadge status={shown.status} /> : null}
           <button
             type="button"
@@ -364,18 +293,18 @@ export default function LogViewerModal({
                 <input
                   value={searchQuery}
                   onChange={(event) => setSearchQuery(event.target.value)}
-                  placeholder="Filter logs"
+                  placeholder="Filter logs..."
                   aria-label="Filter build logs"
-                  className="input-field h-8 pl-7 text-[12px]"
+                  className="input-field h-7 pl-7 text-[11px]"
                 />
               </div>
               <button
                 type="button"
                 onClick={() => setReloadTick((tick) => tick + 1)}
                 className="btn-ghost h-7 px-2 text-[11px]"
-                title="Reload logs"
+                title="Reload saved logs"
               >
-                <RefreshCw className={`h-3 w-3 ${activeLoading ? "animate-spin" : ""}`} />
+                <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
                 <span className="hidden sm:inline">Reload</span>
               </button>
               <button
@@ -390,7 +319,7 @@ export default function LogViewerModal({
               <button
                 type="button"
                 onClick={() => void copyLogs()}
-                disabled={activeLines.length === 0}
+                disabled={lines.length === 0}
                 className="btn-secondary h-7 px-2.5 text-[11px]"
               >
                 {copied ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
@@ -409,9 +338,9 @@ export default function LogViewerModal({
           </div>
         ) : null}
 
-        {activeError ? (
+        {loadError ? (
           <div className="flex items-center gap-2 border-b border-warn/20 bg-warn/[0.05] px-4 py-2">
-            <p className="min-w-0 flex-1 truncate text-[11px] text-warn">{activeError}</p>
+            <p className="min-w-0 flex-1 truncate text-[11px] text-warn">{loadError}</p>
             <button
               type="button"
               onClick={() => setReloadTick((tick) => tick + 1)}
@@ -428,12 +357,10 @@ export default function LogViewerModal({
             onScroll={handleScroll}
             className="h-[min(58vh,580px)] overflow-y-auto bg-[#07080a] py-2"
           >
-            {activeLoading && activeLines.length === 0 ? (
+            {loading && lines.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 text-dim">
                 <Loader2 className="h-5 w-5 animate-spin text-accent" />
-                <p className="text-[11px]">
-                  {logMode === "build" ? "Loading build output…" : "Loading runtime container logs…"}
-                </p>
+                <p className="text-[11px]">Loading build output…</p>
               </div>
             ) : visibleLines.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
@@ -441,10 +368,8 @@ export default function LogViewerModal({
                   <ScrollText className="h-4 w-4" />
                 </span>
                 <p className="text-[11.5px] text-muted">
-                  {activeLines.length === 0
-                    ? logMode === "runtime"
-                      ? "No runtime container logs available"
-                      : isLive
+                  {lines.length === 0
+                    ? isLive
                       ? "Waiting for pipeline output…"
                       : "This deployment has no saved output"
                     : "No log lines match the filter"}
@@ -457,7 +382,7 @@ export default function LogViewerModal({
                     key={`${lineNumber}-${line.text.slice(0, 24)}`}
                     className="group flex gap-3 px-3 hover:bg-white/[0.022] sm:px-4"
                   >
-                    <span className="w-8 shrink-0 select-none pt-0.5 text-right font-mono text-[11px] leading-[1.6] tabular-nums text-[#787B87] group-hover:text-muted">
+                    <span className="w-8 shrink-0 select-none pt-0.5 text-right font-mono text-[10px] leading-[1.65] tabular-nums text-[#3c3f48] group-hover:text-dim">
                       {lineNumber}
                     </span>
                     <span className={`log-line min-w-0 flex-1 ${lineColor(line)}`}>{line.text}</span>
@@ -481,7 +406,7 @@ export default function LogViewerModal({
 
           <div className="flex items-center justify-between gap-3 border-t border-line bg-panel px-4 py-2">
             <div className="flex items-center gap-3 text-[10.5px] text-dim">
-              <span className="tabular-nums">{activeLines.length.toLocaleString()} lines</span>
+              <span className="tabular-nums">{lines.length.toLocaleString()} lines</span>
               <span className="text-line-strong">·</span>
               {isLive ? (
                 <span className="inline-flex items-center gap-1.5 text-accent">

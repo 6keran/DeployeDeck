@@ -4,7 +4,7 @@ export default function Logo({ className = "" }: { className?: string }) {
       className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line bg-[#111318] text-fg ${className}`}
       aria-hidden="true"
     >
-      <svg viewBox="0 0 20 20" fill="none" className="h-4 w-4">
+      <svg viewBox="0 0 20 20" fill="none" className="h-[17px] w-[17px]">
         <rect x="3" y="3.25" width="14" height="4" rx="1.4" fill="#A3E635" />
         <rect
           x="3"

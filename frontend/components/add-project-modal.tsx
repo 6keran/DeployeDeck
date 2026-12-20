@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import {
   AlertCircle,
   ArrowDownToLine,
-  ChevronDown,
   Github,
   GitBranch,
   Globe,
@@ -12,20 +11,23 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Plus,
   RefreshCw,
-  Rocket,
   Search,
+  Terminal,
+  TestTube2,
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { timeAgo } from "@/lib/format";
 import type {
   CreateProjectPayload,
-  Deployment,
   GitHubConnectionStatus,
   GitHubRepoItem,
   Project,
 } from "@/lib/types";
+import DockerfileGuide from "./dockerfile-guide";
+import DockerfileTemplatePicker from "./dockerfile-template-picker";
 import EnvVarsEditor, {
   type EnvVarDraft,
   toEnvVarPayloads,
@@ -33,6 +35,16 @@ import EnvVarsEditor, {
 } from "./env-vars-editor";
 import { Modal } from "./modal";
 import { useToast } from "./toast-provider";
+
+const EMPTY_FORM = {
+  name: "",
+  repoUrl: "",
+  branch: "main",
+  customDomain: "",
+  testCommand: "",
+  dockerImage: "",
+  containerPort: "3000",
+};
 
 function deriveName(repoUrl: string): string {
   const match = repoUrl.trim().match(/^https?:\/\/github\.com\/[^/]+\/([^/?#]+?)(?:\.git)?\/?$/i);
@@ -46,15 +58,12 @@ export default function AddProjectModal({
 }: {
   open: boolean;
   onClose: () => void;
-  onCreated: (project: Project, initialDeployment?: Deployment | null) => void;
+  onCreated: (project: Project) => void;
 }) {
-  const [tab, setTab] = useState<"manual" | "github">("manual");
-  const [name, setName] = useState("");
+  const [tab, setTab] = useState<"github" | "link">("github");
+  const [form, setForm] = useState(EMPTY_FORM);
   const [nameTouched, setNameTouched] = useState(false);
-  const [repoUrl, setRepoUrl] = useState("");
-  const [optionalOpen, setOptionalOpen] = useState(false);
-  const [customDomain, setCustomDomain] = useState("");
-  const [branch, setBranch] = useState("main");
+  const [customDockerfile, setCustomDockerfile] = useState("");
   const [envRows, setEnvRows] = useState<EnvVarDraft[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -87,8 +96,8 @@ export default function AddProjectModal({
       } else {
         setRepos([]);
       }
-    } catch {
-      // Non-fatal on manual tab.
+    } catch (statusErr) {
+      setError(statusErr instanceof Error ? statusErr.message : "Could not check GitHub status.");
     } finally {
       setGhStatusLoading(false);
     }
@@ -96,13 +105,10 @@ export default function AddProjectModal({
 
   useEffect(() => {
     if (!open) return;
-    setTab("manual");
-    setName("");
+    setTab("github");
+    setForm(EMPTY_FORM);
     setNameTouched(false);
-    setRepoUrl("");
-    setOptionalOpen(false);
-    setCustomDomain("");
-    setBranch("main");
+    setCustomDockerfile("");
     setEnvRows([]);
     setRepoSearch("");
     setError(null);
@@ -155,20 +161,11 @@ export default function AddProjectModal({
         dockerImage: "",
         containerPort: 3000,
       });
-      let deployment: Deployment | null = null;
-      try {
-        const depRes = await api.deployProject(project.id);
-        deployment = depRes.deployment;
-      } catch {
-        // Project still created cleanly even if immediate deploy fails to queue.
-      }
-      onCreated(project, deployment);
+      onCreated(project);
       pushToast({
         type: "success",
-        title: deployment ? "Project created & deploying" : "Repository imported",
-        message: deployment
-          ? `${project.name} deployment #${deployment.id} started.`
-          : `${project.name} is ready to deploy.`,
+        title: "Repository imported",
+        message: `${project.name} (${repo.default_branch}) is ready to deploy.`,
       });
       onClose();
     } catch (err) {
@@ -178,16 +175,36 @@ export default function AddProjectModal({
     }
   };
 
+  const update = (field: keyof typeof EMPTY_FORM, value: string) => {
+    setError(null);
+    setForm((current) => ({ ...current, [field]: value }));
+  };
+
+  const updateRepo = (value: string) => {
+    setError(null);
+    setForm((current) => ({
+      ...current,
+      repoUrl: value,
+      name: nameTouched ? current.name : deriveName(value),
+    }));
+  };
+
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError(null);
 
-    if (name.trim().length < 2) {
+    if (form.name.trim().length < 2) {
       setError("Project name must be at least 2 characters.");
       return;
     }
-    if (!/^https?:\/\/github\.com\/[^/]+\/[^/]+\/?$/i.test(repoUrl.trim())) {
-      setError("Enter a valid GitHub repository URL, e.g. https://github.com/username/repo.");
+    if (!/^https?:\/\/github\.com\/[^/]+\/[^/]+\/?$/i.test(form.repoUrl.trim())) {
+      setError("Enter a GitHub URL like https://github.com/owner/repository.");
+      return;
+    }
+
+    const port = Number(form.containerPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      setError("Container port must be a number between 1 and 65535.");
       return;
     }
 
@@ -198,44 +215,32 @@ export default function AddProjectModal({
     }
 
     const envVars = toEnvVarPayloads(envRows);
+
     const payload: CreateProjectPayload = {
-      name: name.trim(),
-      repoUrl: repoUrl.trim(),
-      branch: branch.trim() || "main",
-      testCommand: "",
-      dockerImage: "",
-      containerPort: 3000,
-      ...(customDomain.trim() ? { customDomain: customDomain.trim() } : {}),
+      name: form.name.trim(),
+      repoUrl: form.repoUrl.trim(),
+      branch: form.branch.trim() || "main",
+      testCommand: form.testCommand.trim(),
+      dockerImage: form.dockerImage.trim(),
+      containerPort: port,
+      ...(customDockerfile.trim() ? { customDockerfile: customDockerfile.trim() } : {}),
+      ...(form.customDomain.trim() ? { customDomain: form.customDomain.trim() } : {}),
       ...(envVars.length > 0 ? { envVars } : {}),
     };
 
     setSubmitting(true);
     try {
       const project = await api.createProject(payload);
-      let initialDeployment: Deployment | null = null;
-      try {
-        const depRes = await api.deployProject(project.id);
-        initialDeployment = depRes.deployment;
-      } catch (deployErr) {
-        pushToast({
-          type: "error",
-          title: "Project created, deploy could not start",
-          message: deployErr instanceof Error ? deployErr.message : "Unexpected error.",
-        });
-      }
-
-      onCreated(project, initialDeployment);
-      if (initialDeployment) {
-        pushToast({
-          type: "success",
-          title: "Project created & deploying",
-          message: `${project.name} deployment #${initialDeployment.id} started.`,
-        });
-      }
+      onCreated(project);
+      pushToast({
+        type: "success",
+        title: "Repository connected",
+        message: `${project.name} is ready for its first deployment.`,
+      });
       onClose();
     } catch (submitError) {
       setError(
-        submitError instanceof Error ? submitError.message : "Could not create project.",
+        submitError instanceof Error ? submitError.message : "Could not connect the repository.",
       );
     } finally {
       setSubmitting(false);
@@ -247,38 +252,28 @@ export default function AddProjectModal({
       open={open}
       onClose={onClose}
       labelledBy="add-project-title"
-      className="max-w-[560px] overflow-hidden rounded-xl border border-line bg-[#0c0d10]"
+      className="max-w-[640px] overflow-hidden rounded-xl border border-line bg-[#0c0d10] shadow-[0_30px_100px_rgba(0,0,0,0.7)]"
     >
-      <div className="flex items-start justify-between gap-4 border-b border-line px-6 py-4">
-        <div>
-          <h2 id="add-project-title" className="text-[15px] font-medium text-fg">
-            New Project
-          </h2>
-          <p className="mt-1 text-[12px] text-dim">
-            Deploy any GitHub repository with automatic stack detection
-          </p>
+      <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
+        <div className="flex items-center gap-3">
+          <span className="grid h-9 w-9 place-items-center rounded-lg border border-line bg-raised text-fg">
+            <Github className="h-4 w-4" strokeWidth={1.8} />
+          </span>
+          <div>
+            <h2 id="add-project-title" className="text-[14px] font-medium text-fg">
+              Connect repository
+            </h2>
+            <p className="mt-0.5 text-[11.5px] text-dim">
+              Import from your GitHub account or paste a repository URL.
+            </p>
+          </div>
         </div>
-        <button type="button" onClick={onClose} className="icon-btn h-8 w-8" aria-label="Close">
-          <X className="h-4 w-4" strokeWidth={1.5} />
+        <button type="button" onClick={onClose} className="icon-btn h-7 w-7" aria-label="Close">
+          <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      <div className="flex items-center gap-1 border-b border-line bg-white/[0.012] px-6 py-2">
-        <button
-          type="button"
-          onClick={() => {
-            setError(null);
-            setTab("manual");
-          }}
-          className={`inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-[11.5px] font-medium transition ${
-            tab === "manual"
-              ? "border border-line-strong bg-raised text-fg"
-              : "border border-transparent text-muted hover:text-fg"
-          }`}
-        >
-          <Link2 className="h-3.5 w-3.5" />
-          GitHub Repo Link
-        </button>
+      <div className="flex items-center gap-1 border-b border-line bg-white/[0.012] px-5 py-2">
         <button
           type="button"
           onClick={() => {
@@ -294,12 +289,27 @@ export default function AddProjectModal({
           <Github className="h-3.5 w-3.5" />
           GitHub Account
         </button>
+        <button
+          type="button"
+          onClick={() => {
+            setError(null);
+            setTab("link");
+          }}
+          className={`inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-[11.5px] font-medium transition ${
+            tab === "link"
+              ? "border border-line-strong bg-raised text-fg"
+              : "border border-transparent text-muted hover:text-fg"
+          }`}
+        >
+          <Link2 className="h-3.5 w-3.5" />
+          GitHub Repo Link
+        </button>
       </div>
 
       {error ? (
         <div
           role="alert"
-          className="flex items-start gap-2 border-b border-danger/20 bg-danger/[0.06] px-6 py-2.5"
+          className="flex items-start gap-2 border-b border-danger/20 bg-danger/[0.06] px-5 py-2.5"
         >
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
           <p className="text-[11.5px] leading-5 text-danger/90">{error}</p>
@@ -307,7 +317,7 @@ export default function AddProjectModal({
       ) : null}
 
       {tab === "github" ? (
-        <div className="max-h-[70vh] space-y-4 overflow-y-auto px-6 py-5">
+        <div className="max-h-[72vh] space-y-4 overflow-y-auto px-5 py-5">
           {ghStatusLoading ? (
             <div className="flex items-center justify-center gap-2 py-12 text-[12px] text-muted">
               <Loader2 className="h-4 w-4 animate-spin text-accent" />
@@ -322,8 +332,8 @@ export default function AddProjectModal({
                 Connect your GitHub Account
               </h3>
               <p className="mt-1.5 max-w-sm text-[11.5px] leading-5 text-dim">
-                Authorize DeployeDeck via GitHub OAuth to import and deploy both public and private
-                repositories with one click.
+                Authorize DeployDeck via GitHub OAuth to grant access to both public and private
+                repositories for one-click imports and automatic private cloning.
               </p>
 
               <a
@@ -360,12 +370,14 @@ export default function AddProjectModal({
                   )}
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-accent" />
                       <span className="truncate font-mono text-[12px] font-medium text-fg">
                         @{ghStatus.username}
                       </span>
                     </div>
-                    <p className="text-[10px] text-dim">Public &amp; private access active</p>
+                    <p className="text-[10px] text-dim">
+                      Connected with access to public &amp; private repositories
+                    </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -409,7 +421,7 @@ export default function AddProjectModal({
               {reposLoading ? (
                 <div className="flex items-center justify-center gap-2 py-10 text-[11.5px] text-muted">
                   <Loader2 className="h-4 w-4 animate-spin text-accent" />
-                  Loading repositories…
+                  Loading your repositories…
                 </div>
               ) : filteredRepos.length === 0 ? (
                 <div className="rounded-lg border border-line bg-[#08090c] px-4 py-8 text-center text-[11.5px] text-dim">
@@ -418,7 +430,7 @@ export default function AddProjectModal({
                     : `No repositories match "${repoSearch}".`}
                 </div>
               ) : (
-                <div className="max-h-[320px] divide-y divide-line overflow-y-auto rounded-lg border border-line bg-[#08090c]">
+                <div className="max-h-[340px] divide-y divide-line overflow-y-auto rounded-lg border border-line bg-[#08090c]">
                   {filteredRepos.map((repo) => {
                     const importing = importingRepoId === repo.id;
                     return (
@@ -464,7 +476,7 @@ export default function AddProjectModal({
                           ) : (
                             <ArrowDownToLine className="h-3 w-3" />
                           )}
-                          {importing ? "Deploying…" : "Import & Deploy"}
+                          {importing ? "Importing…" : "Import"}
                         </button>
                       </div>
                     );
@@ -473,147 +485,227 @@ export default function AddProjectModal({
               )}
             </div>
           )}
+
+          <div className="flex justify-end border-t border-line pt-3">
+            <button type="button" onClick={onClose} className="btn-secondary">
+              Close
+            </button>
+          </div>
         </div>
       ) : (
         <form onSubmit={submit}>
-          <div className="max-h-[68vh] space-y-5 overflow-y-auto px-6 py-5">
-            <div>
-              <label htmlFor="project-name" className="field-label">
-                Project Name
-              </label>
-              <input
-                id="project-name"
-                value={name}
-                onChange={(event) => {
-                  setNameTouched(true);
-                  setError(null);
-                  setName(event.target.value);
-                }}
-                className="input-field text-[13px]"
-                placeholder="e.g. flowers"
-                autoFocus
-                autoComplete="off"
-                maxLength={60}
-              />
-              <p className="field-hint">
-                Shown on your dashboard card and used to build your default subdomain URL.
-              </p>
-            </div>
+          <div className="max-h-[65vh] space-y-6 overflow-y-auto px-5 py-5">
+            <section>
+              <div className="mb-3 flex items-center gap-2">
+                <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-dim">
+                  Repository
+                </p>
+                <span className="h-px flex-1 bg-line" />
+              </div>
 
-            <div>
-              <label htmlFor="repo-url" className="field-label">
-                GitHub Repository URL
-              </label>
-              <input
-                id="repo-url"
-                value={repoUrl}
-                onChange={(event) => {
-                  setError(null);
-                  const value = event.target.value;
-                  setRepoUrl(value);
-                  if (!nameTouched) setName(deriveName(value));
-                }}
-                className="input-field font-mono text-[12.5px]"
-                placeholder="https://github.com/username/repo"
-                autoComplete="off"
-                spellCheck={false}
-              />
-              <p className="field-hint">
-                {ghStatus?.connected
-                  ? `Supports public repos and private repos via connected account (@${ghStatus.username}).`
-                  : "Public repository URL. For private repos, connect your account in the GitHub Account tab."}
-              </p>
-            </div>
+              <div>
+                <label htmlFor="repo-url" className="field-label">
+                  GitHub repository URL
+                </label>
+                <div className="relative">
+                  <Github className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" />
+                  <input
+                    id="repo-url"
+                    value={form.repoUrl}
+                    onChange={(event) => updateRepo(event.target.value)}
+                    className="input-field pl-9 font-mono text-[12px]"
+                    placeholder="https://github.com/owner/repository"
+                    autoFocus
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </div>
+                <p className="field-hint">
+                  {ghStatus?.connected
+                    ? `Private repo links will automatically clone using your connected GitHub account (@${ghStatus.username}).`
+                    : "Public repositories work without credentials. Connect your GitHub Account in the first tab to clone private repositories."}
+                </p>
+              </div>
 
-            <div className="rounded-lg border border-line bg-[#08090c]">
-              <button
-                type="button"
-                onClick={() => setOptionalOpen((cur) => !cur)}
-                aria-expanded={optionalOpen}
-                className="flex w-full items-center justify-between px-4 py-3 text-left text-[12px] font-medium text-fg transition hover:bg-white/[0.02]"
-              >
-                <span>Optional Settings (Domain, Branch, Env)</span>
-                <ChevronDown
-                  className={`h-4 w-4 text-dim transition-transform duration-150 ${
-                    optionalOpen ? "rotate-180" : ""
-                  }`}
-                />
-              </button>
-
-              {optionalOpen ? (
-                <div className="space-y-4 border-t border-line px-4 py-4">
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor="custom-domain" className="field-label">
-                        Custom Domain
-                      </label>
-                      <input
-                        id="custom-domain"
-                        value={customDomain}
-                        onChange={(event) => {
-                          setError(null);
-                          setCustomDomain(event.target.value);
-                        }}
-                        className="input-field font-mono text-[12px]"
-                        placeholder="e.g. aruu.duckdns.org"
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                      <p className="field-hint">
-                        Optional domain served via Caddy with HTTPS.
-                      </p>
-                    </div>
-
-                    <div>
-                      <label htmlFor="branch" className="field-label">
-                        Branch
-                      </label>
-                      <input
-                        id="branch"
-                        value={branch}
-                        onChange={(event) => {
-                          setError(null);
-                          setBranch(event.target.value);
-                        }}
-                        className="input-field font-mono text-[12px]"
-                        placeholder="main"
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                      <p className="field-hint">
-                        Defaults to <code className="font-mono text-muted">main</code> (falls back to
-                        repo default).
-                      </p>
-                    </div>
-                  </div>
-
-                  <div>
-                    <EnvVarsEditor
-                      rows={envRows}
-                      onChange={(next) => {
-                        setError(null);
-                        setEnvRows(next);
-                      }}
-                      disabled={submitting}
-                      compact
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="project-name" className="field-label">
+                    Project name
+                  </label>
+                  <input
+                    id="project-name"
+                    value={form.name}
+                    onChange={(event) => {
+                      setNameTouched(true);
+                      update("name", event.target.value);
+                    }}
+                    className="input-field"
+                    placeholder="my-app"
+                    autoComplete="off"
+                    maxLength={60}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="branch" className="field-label">
+                    Branch
+                  </label>
+                  <div className="relative">
+                    <GitBranch className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" />
+                    <input
+                      id="branch"
+                      value={form.branch}
+                      onChange={(event) => update("branch", event.target.value)}
+                      className="input-field pl-9 font-mono text-[12px]"
+                      placeholder="main"
+                      autoComplete="off"
+                      spellCheck={false}
                     />
                   </div>
                 </div>
-              ) : null}
+              </div>
+
+              <div className="mt-4">
+                <label htmlFor="custom-domain" className="field-label">
+                  Custom Domain <span className="font-normal text-dim">— optional</span>
+                </label>
+                <div className="relative">
+                  <Globe className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" />
+                  <input
+                    id="custom-domain"
+                    value={form.customDomain}
+                    onChange={(event) => update("customDomain", event.target.value)}
+                    className="input-field pl-9 font-mono text-[12px]"
+                    placeholder="e.g. aruu.duckdns.org"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </div>
+                <p className="field-hint">
+                  Routes this domain via Caddy with automatic HTTPS alongside your default
+                  subdomain.
+                </p>
+              </div>
+            </section>
+
+            <DockerfileGuide />
+
+            <section>
+              <DockerfileTemplatePicker
+                customDockerfile={customDockerfile}
+                onChangeCustomDockerfile={(next) => {
+                  setError(null);
+                  setCustomDockerfile(next);
+                }}
+                onSuggestedPort={(suggestedPort) => update("containerPort", String(suggestedPort))}
+                disabled={submitting}
+              />
+            </section>
+
+            <section>
+              <div className="mb-3 flex items-center gap-2">
+                <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-dim">
+                  Build &amp; runtime
+                </p>
+                <span className="h-px flex-1 bg-line" />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-[160px_minmax(0,1fr)]">
+                <div>
+                  <label htmlFor="container-port" className="field-label">
+                    App port
+                  </label>
+                  <input
+                    id="container-port"
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={form.containerPort}
+                    onChange={(event) => update("containerPort", event.target.value)}
+                    className="input-field font-mono text-[12px]"
+                    placeholder="3000"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="test-command" className="field-label">
+                    Test command <span className="font-normal text-dim">— optional</span>
+                  </label>
+                  <div className="relative">
+                    <TestTube2 className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" />
+                    <input
+                      id="test-command"
+                      value={form.testCommand}
+                      onChange={(event) => update("testCommand", event.target.value)}
+                      className="input-field pl-9 font-mono text-[12px]"
+                      placeholder="npm test"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </div>
+                </div>
+              </div>
+              <p className="field-hint">
+                The test command runs inside the cloned repository before the image is built. A
+                non-zero exit code aborts the deployment.
+              </p>
+
+              <div className="mt-4">
+                <label htmlFor="docker-image" className="field-label">
+                  Docker Hub image <span className="font-normal text-dim">— optional</span>
+                </label>
+                <div className="relative">
+                  <Plus className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" />
+                  <input
+                    id="docker-image"
+                    value={form.dockerImage}
+                    onChange={(event) => update("dockerImage", event.target.value)}
+                    className="input-field pl-9 font-mono text-[12px]"
+                    placeholder="username/app"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </div>
+                <p className="field-hint">
+                  When set, the image is pushed as{" "}
+                  <code className="font-mono text-muted">image:v&lt;deploymentId&gt;</code>. Run{" "}
+                  <code className="font-mono text-muted">docker login</code> on the host first.
+                </p>
+              </div>
+            </section>
+
+            <section>
+              <EnvVarsEditor
+                rows={envRows}
+                onChange={(next) => {
+                  setError(null);
+                  setEnvRows(next);
+                }}
+                disabled={submitting}
+                compact
+              />
+            </section>
+
+            <div className="flex items-start gap-2.5 rounded-lg border border-accent/15 bg-accent/[0.04] px-3 py-2.5">
+              <Terminal className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+              <p className="text-[11px] leading-5 text-muted">
+                The application must listen on{" "}
+                <code className="font-mono text-fg">0.0.0.0:{form.containerPort || "3000"}</code>{" "}
+                inside the container. DeployDeck maps it to the next free host port starting at
+                8001.
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2 border-t border-line bg-white/[0.012] px-6 py-3.5">
-            <button type="button" onClick={onClose} className="btn-secondary h-9 px-4">
+          <div className="flex flex-col-reverse gap-2 border-t border-line bg-white/[0.012] px-5 py-3.5 sm:flex-row sm:items-center sm:justify-end">
+            <button type="button" onClick={onClose} className="btn-secondary">
               Cancel
             </button>
-            <button type="submit" disabled={submitting} className="btn-primary h-9 px-4">
+            <button type="submit" disabled={submitting} className="btn-primary">
               {submitting ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Rocket className="h-3.5 w-3.5" />
+                <Github className="h-3.5 w-3.5" />
               )}
-              {submitting ? "Creating & Deploying…" : "Create & Deploy"}
+              {submitting ? "Connecting…" : "Connect repository"}
             </button>
           </div>
         </form>

@@ -128,7 +128,7 @@ function RuntimeStat({
     <div className="min-w-0 rounded-md border border-line bg-[#0a0b0d] px-3 py-2">
       <div className="flex items-center gap-1.5 text-dim">
         <Icon className="h-3 w-3" />
-        <span className="text-[11px] font-medium text-dim">{label}</span>
+        <span className="text-[9.5px] font-medium uppercase tracking-[0.1em]">{label}</span>
       </div>
       <p className="mt-1 truncate font-mono text-[11px] text-muted" title={value}>
         {value}

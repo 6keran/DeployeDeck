@@ -438,8 +438,8 @@ export default function DockerfileTemplatePicker({
             disabled={disabled || (!customDockerfile.trim() && !selected)}
             className="btn-secondary h-7 px-2.5 text-[10.5px] disabled:opacity-40"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-accent" strokeWidth={1.5} /> : <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />}
-            {copied ? "Copied" : "Copy Dockerfile"}
+            {copied ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
+            {copied ? "Copied!" : "Copy Dockerfile"}
           </button>
           {onSaveOverride ? (
             <button
@@ -485,7 +485,7 @@ export default function DockerfileTemplatePicker({
         disabled={disabled}
         spellCheck={false}
         aria-label="Custom Dockerfile editor"
-        placeholder="Auto-Detect active: DeployeDeck uses your repo's Dockerfile (case-insensitive) or auto-generates one for Next.js, Vite/React, Node.js, Python, PHP, Static HTML, Go, or Java. Pick a template above to customize."
+        placeholder="Auto-Detect active: DeployDeck uses your repo's Dockerfile (case-insensitive) or auto-generates one for Next.js, Vite/React, Node.js, Python, PHP, Static HTML, Go, or Java. Pick a template above to customize."
         className="input-field min-h-[140px] bg-[#0a0b0d] py-2.5 font-mono text-[11px] leading-[1.6] text-fg"
       />
     </div>

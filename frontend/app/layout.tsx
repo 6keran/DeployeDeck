@@ -4,9 +4,9 @@ import { GeistMono } from "geist/font/mono";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "DeployeDeck — Deployment Console",
+  title: "DeployDeck — Deployment Console",
   description:
-    "Self-hosted deployment console for GitHub repositories, Docker containers, and live build logs.",
+    "A self-hosted deployment console for GitHub repositories, Docker containers and live build logs.",
 };
 
 export const viewport: Viewport = {

@@ -121,8 +121,8 @@ export default function ProjectRuntimeLogsTab({ projectId }: { projectId: number
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter container logs"
-              className="input-field h-8 pl-7 text-[12px]"
+              placeholder="Filter container logs..."
+              className="input-field h-7 pl-7 text-[11px]"
               aria-label="Filter runtime logs"
             />
           </div>
@@ -132,13 +132,13 @@ export default function ProjectRuntimeLogsTab({ projectId }: { projectId: number
             onClick={() => setLiveTail((v) => !v)}
             disabled={!exists}
             aria-pressed={liveTail}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors duration-150 ${
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition ${
               liveTail
                 ? "border-accent/35 bg-accent/15 text-accent"
                 : "border-line bg-raised text-muted hover:text-fg"
             } disabled:cursor-not-allowed disabled:opacity-50`}
           >
-            <Radio className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <Radio className={`h-3 w-3 ${liveTail ? "animate-pulse" : ""}`} />
             {liveTail ? "Live Tail On" : "Live Tail"}
           </button>
 

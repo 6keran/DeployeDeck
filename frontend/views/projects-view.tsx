@@ -1,24 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  CheckSquare,
-  GitBranch,
-  Loader2,
-  Plus,
-  Rocket,
-  Search,
-  Trash2,
-  TriangleAlert,
-  X,
-} from "lucide-react";
+import { FolderGit2, GitBranch, Loader2, Plus, RefreshCw, Rocket, Trash2, TriangleAlert, X } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Deployment, Project } from "@/lib/types";
+import ProjectRow from "@/components/project-row";
 import AddProjectModal from "@/components/add-project-modal";
-import EmptyState from "@/components/empty-state";
+import DockerfileGuide from "@/components/dockerfile-guide";
 import { Modal } from "@/components/modal";
-import ProjectCard from "@/components/project-card";
-import ProjectSettingsModal from "@/components/project-settings-modal";
+import EmptyState from "@/components/empty-state";
+import PageHeader from "@/components/page-header";
 import { useSocket } from "@/components/socket-provider";
 import { useToast } from "@/components/toast-provider";
 
@@ -33,13 +24,12 @@ export default function ProjectsView({
   const { pushToast } = useToast();
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
   const [addOpen, setAddOpen] = useState(false);
-  const [settingsProject, setSettingsProject] = useState<Project | null>(null);
+  const [pendingDeploy, setPendingDeploy] = useState<Project | null>(null);
   const [deployingId, setDeployingId] = useState<number | null>(null);
   const [activeByProject, setActiveByProject] = useState<Record<number, Deployment>>({});
-  const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
@@ -53,7 +43,8 @@ export default function ProjectsView({
     };
   }, []);
 
-  const loadProjects = useCallback(async () => {
+  const loadProjects = useCallback(async (showSpinner = false) => {
+    if (showSpinner) setRefreshing(true);
     try {
       const [projectsResponse, deployments] = await Promise.all([
         api.getProjects(),
@@ -78,7 +69,10 @@ export default function ProjectsView({
       if (!mountedRef.current) return;
       setError(loadError instanceof Error ? loadError.message : "Could not load projects.");
     } finally {
-      if (mountedRef.current) setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -145,17 +139,6 @@ export default function ProjectsView({
     };
   }, [socket, loadProjects]);
 
-  const filteredProjects = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return projects;
-    return projects.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        (p.customDomain || "").toLowerCase().includes(q) ||
-        (p.publicUrl || "").toLowerCase().includes(q),
-    );
-  }, [projects, search]);
-
   const deploy = async (project: Project) => {
     if (deployingId || activeByProject[project.id]) return;
 
@@ -167,8 +150,8 @@ export default function ProjectsView({
       setActiveByProject((current) => ({ ...current, [project.id]: response.deployment }));
       pushToast({
         type: "info",
-        title: "Deployment started",
-        message: `${project.name} #${response.deployment.id} is building.`,
+        title: "Deployment queued",
+        message: `${project.name} deployment #${response.deployment.id} is starting.`,
       });
       onOpenLogs(response.deployment);
     } catch (deployError) {
@@ -183,31 +166,53 @@ export default function ProjectsView({
     }
   };
 
-  const openLogsForProject = async (project: Project) => {
-    const active = activeByProject[project.id];
-    if (active) {
-      onOpenLogs(active);
-      return;
-    }
+  const removeProject = async (project: Project): Promise<void> => {
     try {
-      const deps = await api.getProjectDeployments(project.id, 1);
-      if (deps[0]) {
-        onOpenLogs(deps[0]);
-      } else {
-        pushToast({
-          type: "info",
-          title: "No deployments yet",
-          message: `Click Deploy on ${project.name} to view build and runtime logs.`,
-        });
-      }
-    } catch (err) {
+      await api.deleteProject(project.id);
+      if (!mountedRef.current) return;
+      setProjects((current) => current.filter((item) => item.id !== project.id));
+      setActiveByProject((current) => {
+        const next = { ...current };
+        delete next[project.id];
+        return next;
+      });
+      pushToast({
+        type: "success",
+        title: "Project deleted",
+        message: `${project.name} and its container were removed.`,
+      });
+    } catch (deleteError) {
+      if (!mountedRef.current) return;
       pushToast({
         type: "error",
-        title: "Could not load logs",
-        message: err instanceof Error ? err.message : "Unexpected error.",
+        title: "Could not delete project",
+        message: deleteError instanceof Error ? deleteError.message : "Unexpected error.",
       });
     }
   };
+
+  const closeAddModal = useCallback(() => setAddOpen(false), []);
+  const closeDeployModal = useCallback(() => setPendingDeploy(null), []);
+
+  const requestDeploy = useCallback(
+    (project: Project) => {
+      if (deployingId || activeByProject[project.id]) return;
+      setPendingDeploy(project);
+    },
+    [activeByProject, deployingId],
+  );
+
+  const confirmDeploy = async () => {
+    if (!pendingDeploy) return;
+    const project = pendingDeploy;
+    setPendingDeploy(null);
+    await deploy(project);
+  };
+
+  const handleProjectCreated = useCallback((project: Project) => {
+    setProjects((current) => [project, ...current]);
+    setError(null);
+  }, []);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const allSelected = projects.length > 0 && selectedIds.length === projects.length;
@@ -231,13 +236,6 @@ export default function ProjectsView({
     );
   }, [projects]);
 
-  const toggleSelectMode = () => {
-    setSelectMode((cur) => {
-      if (cur) setSelectedIds([]);
-      return !cur;
-    });
-  };
-
   const selectedProjects = useMemo(
     () => projects.filter((p) => selectedSet.has(p.id)),
     [projects, selectedSet],
@@ -258,16 +256,21 @@ export default function ProjectsView({
           title: "Projects deleted",
           message: `Removed ${deletedCount} project${deletedCount === 1 ? "" : "s"}, containers, and Caddy routes.`,
         });
+      } else if (deletedCount > 0 && failedCount > 0) {
+        pushToast({
+          type: "error",
+          title: "Partial bulk delete",
+          message: `Deleted ${deletedCount} project(s); ${failedCount} failed (${res.failed[0]?.error || "error"}).`,
+        });
       } else {
         pushToast({
           type: "error",
-          title: deletedCount > 0 ? "Partial bulk delete" : "Bulk delete failed",
-          message: `Deleted ${deletedCount}; ${failedCount} failed (${res.failed[0]?.error || "error"}).`,
+          title: "Bulk delete failed",
+          message: res.failed[0]?.error || "Could not delete selected projects.",
         });
       }
 
       setSelectedIds([]);
-      setSelectMode(false);
       setBulkDeleteOpen(false);
       await loadProjects();
     } catch (bulkErr) {
@@ -284,72 +287,18 @@ export default function ProjectsView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-[20px] font-semibold tracking-[-0.025em] text-fg">Projects</h1>
-          <p className="mt-0.5 text-[12px] text-dim">
-            {loading ? "Loading projects…" : `${projects.length} project${projects.length === 1 ? "" : "s"}`}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 sm:w-64 sm:flex-initial">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-dim"
-              strokeWidth={1.5}
-            />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search projects"
-              aria-label="Search projects"
-              className="input-field h-9 pl-9 text-[13px]"
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </div>
-
-          {projects.length > 0 ? (
-            <button
-              type="button"
-              onClick={toggleSelectMode}
-              className={`btn-secondary h-9 px-3 text-[12px] ${
-                selectMode ? "border-accent/40 text-accent" : ""
-              }`}
-            >
-              <CheckSquare className="h-4 w-4" strokeWidth={1.5} />
-              {selectMode ? "Done" : "Select"}
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={() => setAddOpen(true)}
-            className="btn-primary h-9 px-3.5 text-[12px]"
-          >
-            <Plus className="h-4 w-4" strokeWidth={1.5} />
-            New Project
-          </button>
-        </div>
-      </div>
-
-      {selectMode ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-panel px-4 py-2.5">
-          <label className="flex cursor-pointer items-center gap-2.5 text-[12px] text-fg">
-            <input
-              ref={selectAllRef}
-              type="checkbox"
-              checked={allSelected}
-              onChange={toggleSelectAll}
-              className="h-4 w-4 cursor-pointer rounded border border-line bg-[#0a0b0d] accent-accent"
-            />
-            <span>Select All</span>
-            <span className="font-mono text-[11px] text-dim">
-              ({selectedIds.length} of {projects.length} selected)
+      <PageHeader
+        title="Projects"
+        description="GitHub repositories connected to this deployment console."
+        meta={
+          !loading ? (
+            <span className="rounded-full border border-line bg-panel px-2 py-0.5 font-mono text-[10px] text-dim">
+              {projects.length}
             </span>
-          </label>
-
-          <div className="flex items-center gap-2">
+          ) : undefined
+        }
+        actions={
+          <>
             {selectedIds.length > 0 ? (
               <button
                 type="button"
@@ -360,21 +309,31 @@ export default function ProjectsView({
                 Delete Selected ({selectedIds.length})
               </button>
             ) : null}
-            <button type="button" onClick={toggleSelectMode} className="btn-ghost h-8 px-2.5 text-[11.5px]">
-              Cancel
+            <button
+              type="button"
+              onClick={() => void loadProjects(true)}
+              disabled={refreshing || loading}
+              className="btn-secondary"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              Refresh
             </button>
-          </div>
-        </div>
-      ) : null}
+            <button type="button" onClick={() => setAddOpen(true)} className="btn-primary">
+              <Plus className="h-3.5 w-3.5" />
+              Connect repository
+            </button>
+          </>
+        }
+      />
 
       {error ? (
         <div className="flex items-center gap-2 rounded-lg border border-danger/20 bg-danger/[0.05] px-4 py-2.5">
           <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-danger" />
-          <p className="min-w-0 flex-1 text-[12px] text-danger/90">{error}</p>
+          <p className="min-w-0 flex-1 text-[11.5px] text-danger/90">{error}</p>
           <button
             type="button"
-            onClick={() => void loadProjects()}
-            className="shrink-0 text-[11px] font-medium text-danger hover:underline"
+            onClick={() => void loadProjects(true)}
+            className="shrink-0 text-[10.5px] font-medium text-danger hover:text-[#fca5a5]"
           >
             Retry
           </button>
@@ -382,84 +341,94 @@ export default function ProjectsView({
       ) : null}
 
       {loading ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="space-y-4 rounded-xl border border-line bg-panel p-5">
-              <div className="flex items-center justify-between">
-                <div className="skeleton h-4 w-32" />
-                <div className="skeleton h-5 w-16 rounded-full" />
+        <div className="overflow-hidden rounded-lg border border-line bg-panel">
+          {[0, 1, 2].map((row) => (
+            <div
+              key={row}
+              className="flex items-center gap-4 border-b border-line px-4 py-4 last:border-b-0"
+            >
+              <div className="skeleton h-9 w-9" />
+              <div className="flex-1 space-y-2">
+                <div className="skeleton h-3 w-32" />
+                <div className="skeleton h-2.5 w-52 max-w-full" />
               </div>
-              <div className="skeleton h-3.5 w-52 max-w-full" />
-              <div className="flex gap-2 pt-3">
-                <div className="skeleton h-8 flex-1" />
-                <div className="skeleton h-8 w-16" />
-                <div className="skeleton h-8 w-20" />
+              <div className="skeleton h-5 w-20" />
+              <div className="hidden flex-1 space-y-1.5 xl:block">
+                <div className="skeleton h-2.5 w-48 max-w-full" />
+                <div className="skeleton h-2 w-36" />
               </div>
+              <div className="skeleton h-7 w-16" />
             </div>
           ))}
         </div>
       ) : projects.length === 0 ? (
         <EmptyState
           icon={GitBranch}
-          title="No projects yet"
-          description="Create your first project from any GitHub repository. DeployeDeck detects the stack, builds the container, and provisions a live HTTPS URL."
+          title="No repositories connected"
+          description="Connect a GitHub repository with a Dockerfile at its root. DeployDeck clones it, builds an image and starts the container."
           action={
-            <button type="button" onClick={() => setAddOpen(true)} className="btn-primary h-9 px-4">
+            <button type="button" onClick={() => setAddOpen(true)} className="btn-primary">
               <Rocket className="h-3.5 w-3.5" />
-              + New Project
+              Connect your first repository
             </button>
           }
-          className="py-24"
+          className="py-20"
         />
-      ) : filteredProjects.length === 0 ? (
-        <div className="rounded-xl border border-line bg-panel px-6 py-12 text-center text-[12.5px] text-dim">
-          No projects match &ldquo;{search}&rdquo;.
-        </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {filteredProjects.map((project) => (
-            <ProjectCard
+        <section className="overflow-hidden rounded-lg border border-line bg-panel">
+          <div className="flex items-center gap-3 border-b border-line bg-white/[0.015] px-4 py-2.5 xl:grid xl:grid-cols-[24px_minmax(240px,1.3fr)_150px_minmax(200px,1fr)_240px] xl:gap-5">
+            <input
+              ref={selectAllRef}
+              type="checkbox"
+              checked={allSelected}
+              onChange={toggleSelectAll}
+              aria-label="Select all projects"
+              className="h-3.5 w-3.5 cursor-pointer rounded border border-line bg-[#0a0b0d] accent-accent"
+            />
+            <span className="table-heading">
+              Repository
+              <span className="ml-1.5 font-normal normal-case text-dim xl:hidden">
+                (Select all)
+              </span>
+            </span>
+            <span className="table-heading hidden xl:block">Status</span>
+            <span className="table-heading hidden xl:block">Latest commit</span>
+            <span className="table-heading hidden text-right xl:block">Actions</span>
+          </div>
+
+          {projects.map((project) => (
+            <ProjectRow
               key={project.id}
               project={project}
               activeDeployment={activeByProject[project.id] ?? null}
               deploying={deployingId === project.id}
-              selectMode={selectMode}
               selected={selectedSet.has(project.id)}
               onToggleSelect={toggleSelectProject}
-              onDeploy={(target) => void deploy(target)}
-              onOpenLogs={(target) => void openLogsForProject(target)}
-              onOpenSettings={setSettingsProject}
+              onDeploy={requestDeploy}
+              onDelete={removeProject}
+              onOpenLogs={onOpenLogs}
               onSelectProject={onSelectProject}
+              onProjectUpdated={(updated) =>
+                setProjects((current) =>
+                  current.map((item) => (item.id === updated.id ? updated : item)),
+                )
+              }
             />
           ))}
-        </div>
+        </section>
       )}
+
+      {projects.length > 0 ? (
+        <p className="flex items-center gap-1.5 text-[10.5px] text-dim">
+          <FolderGit2 className="h-3 w-3" />
+          Expand a repository to inspect commits and build configuration.
+        </p>
+      ) : null}
 
       <AddProjectModal
         open={addOpen}
-        onClose={() => setAddOpen(false)}
-        onCreated={(project, initialDeployment) => {
-          setProjects((current) => [project, ...current]);
-          setError(null);
-          if (initialDeployment) {
-            setActiveByProject((current) => ({ ...current, [project.id]: initialDeployment }));
-            onOpenLogs(initialDeployment);
-          }
-        }}
-      />
-
-      <ProjectSettingsModal
-        project={settingsProject}
-        onClose={() => setSettingsProject(null)}
-        onUpdated={(updated) => {
-          setProjects((current) => current.map((p) => (p.id === updated.id ? updated : p)));
-          setSettingsProject(updated);
-        }}
-        onDeleted={(deletedId) => {
-          setProjects((current) => current.filter((p) => p.id !== deletedId));
-          setSelectedIds((current) => current.filter((id) => id !== deletedId));
-        }}
-        onOpenFullDetails={onSelectProject}
+        onClose={closeAddModal}
+        onCreated={handleProjectCreated}
       />
 
       <Modal
@@ -474,8 +443,8 @@ export default function ProjectsView({
               Delete {selectedIds.length} project{selectedIds.length === 1 ? "" : "s"}?
             </h2>
             <p className="mt-1 text-[11.5px] text-dim">
-              Running containers, workspace folders, deployments, environment variables, and Caddy
-              subdomains will be permanently removed.
+              Their running Docker containers, workspace folders, deployments, environment
+              variables, and Caddy subdomains will be permanently removed.
             </p>
           </div>
           <button
@@ -522,7 +491,7 @@ export default function ProjectsView({
             {bulkDeleting ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Deleting…
+                Deleting...
               </>
             ) : (
               <>
@@ -532,6 +501,50 @@ export default function ProjectsView({
             )}
           </button>
         </div>
+      </Modal>
+
+      <Modal
+        open={pendingDeploy !== null}
+        onClose={closeDeployModal}
+        labelledBy="predeploy-dockerfile-title"
+        className="max-w-[520px] overflow-hidden rounded-xl border border-line bg-[#0c0d10] shadow-[0_30px_100px_rgba(0,0,0,0.7)]"
+      >
+        {pendingDeploy ? (
+          <div>
+            <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
+              <div className="min-w-0">
+                <h2 id="predeploy-dockerfile-title" className="truncate text-[14px] font-medium text-fg">
+                  Deploy {pendingDeploy.name}
+                </h2>
+                <p className="mt-0.5 truncate font-mono text-[11px] text-dim">
+                  {pendingDeploy.branch}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeDeployModal}
+                className="icon-btn h-7 w-7 shrink-0"
+                aria-label="Close"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="px-5 py-4">
+              <DockerfileGuide />
+            </div>
+
+            <div className="flex flex-col-reverse gap-2 border-t border-line bg-white/[0.012] px-5 py-3.5 sm:flex-row sm:items-center sm:justify-end">
+              <button type="button" onClick={closeDeployModal} className="btn-secondary">
+                Cancel
+              </button>
+              <button type="button" onClick={() => void confirmDeploy()} className="btn-primary">
+                <Rocket className="h-3.5 w-3.5" />
+                Deploy now
+              </button>
+            </div>
+          </div>
+        ) : null}
       </Modal>
     </div>
   );

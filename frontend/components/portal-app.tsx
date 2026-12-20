@@ -20,7 +20,7 @@ import SettingsView from "@/views/settings-view";
 
 function PortalShell({
   user,
-  initialView = "projects",
+  initialView = "dashboard",
   onLogout,
   onAuthExpired,
 }: {
@@ -81,22 +81,12 @@ function PortalShell({
     };
   }, [socket]);
 
-  const scrollToTop = useCallback(() => {
-    const reduced =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+  const navigate = useCallback((next: ViewId) => {
+    setView(next);
+    setSelectedProject(null);
+    setMobileOpen(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
-
-  const navigate = useCallback(
-    (next: ViewId) => {
-      setView(next);
-      setSelectedProject(null);
-      setMobileOpen(false);
-      scrollToTop();
-    },
-    [scrollToTop],
-  );
 
   const openLogs = useCallback((deployment: Deployment) => {
     setLogDeployment(deployment);
@@ -106,14 +96,11 @@ function PortalShell({
     setLogDeployment(null);
   }, []);
 
-  const selectProject = useCallback(
-    (project: Project) => {
-      setView("projects");
-      setSelectedProject(project);
-      scrollToTop();
-    },
-    [scrollToTop],
-  );
+  const selectProject = useCallback((project: Project) => {
+    setView("projects");
+    setSelectedProject(project);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
 
   const contentKey = selectedProject && view === "projects" ? `project-${selectedProject.id}` : view;
 
@@ -137,10 +124,10 @@ function PortalShell({
         onLogout={onLogout}
       />
 
-      <div className="flex min-h-screen flex-col">
+      <div className="flex min-h-screen flex-col md:pl-[236px]">
         <Header
           view={view}
-          onNavigate={navigate}
+          projectName={view === "projects" ? selectedProject?.name ?? null : null}
           user={user}
           stats={stats}
           statsError={statsError}
@@ -152,7 +139,7 @@ function PortalShell({
         />
 
         <main id="main-content" className="flex-1 px-5 pb-16 pt-7 sm:px-8 lg:px-10">
-          <div className="mx-auto w-full max-w-[1320px]">
+          <div className="mx-auto w-full max-w-[1480px]">
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={contentKey}
@@ -191,7 +178,7 @@ function PortalShell({
   );
 }
 
-export default function PortalApp({ initialView = "projects" }: { initialView?: ViewId }) {
+export default function PortalApp({ initialView = "dashboard" }: { initialView?: ViewId }) {
   const router = useRouter();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checking, setChecking] = useState(true);
@@ -218,7 +205,7 @@ export default function PortalApp({ initialView = "projects" }: { initialView?: 
           return;
         }
         setAuthError(
-          error instanceof Error ? error.message : "Could not reach DeployeDeck backend API.",
+          error instanceof Error ? error.message : "Could not reach DeployDeck backend API.",
         );
         setChecking(false);
       });

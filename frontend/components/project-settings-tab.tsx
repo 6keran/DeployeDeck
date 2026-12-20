@@ -502,8 +502,8 @@ export default function ProjectSettingsTab({
                 }}
                 className="btn-secondary h-7 px-2.5 text-[10.5px]"
               >
-                {copiedWebhookUrl ? <Check className="h-3.5 w-3.5 text-accent" strokeWidth={1.5} /> : <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />}
-                {copiedWebhookUrl ? "Copied" : "Copy Webhook URL"}
+                {copiedWebhookUrl ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
+                {copiedWebhookUrl ? "Copied!" : "Copy Webhook URL"}
               </button>
             </div>
           </div>
@@ -537,8 +537,8 @@ export default function ProjectSettingsTab({
                 }}
                 className="btn-secondary h-7 px-2.5 text-[10.5px]"
               >
-                {copiedSecret ? <Check className="h-3.5 w-3.5 text-accent" strokeWidth={1.5} /> : <KeyRound className="h-3.5 w-3.5" strokeWidth={1.5} />}
-                {copiedSecret ? "Copied" : "Copy Secret"}
+                {copiedSecret ? <Check className="h-3 w-3 text-accent" /> : <KeyRound className="h-3 w-3" />}
+                {copiedSecret ? "Copied!" : "Copy Secret"}
               </button>
               <button
                 type="button"
@@ -737,8 +737,8 @@ export default function ProjectSettingsTab({
                   }}
                   className="btn-secondary h-7 px-2.5 text-[11px]"
                 >
-                  {copiedProxyConfig ? <Check className="h-3.5 w-3.5 text-accent" strokeWidth={1.5} /> : <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />}
-                  {copiedProxyConfig ? "Copied" : "Copy Config"}
+                  {copiedProxyConfig ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
+                  {copiedProxyConfig ? "Copied!" : "Copy Config"}
                 </button>
               </div>
               <pre className="max-h-[340px] overflow-auto rounded-md border border-line bg-[#07080a] p-3.5 font-mono text-[11px] leading-[1.6] text-muted">

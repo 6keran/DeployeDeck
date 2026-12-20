@@ -192,7 +192,7 @@ export default function ProjectAnalyticsTab({ project }: { project: Project }) {
                     title={`${bucket.label}: ${bucket.requests} requests (${bucket.errors} errors)`}
                   >
                     <div
-                      className="w-full overflow-hidden rounded-t-sm bg-accent/70 transition-[height,background-color] duration-150 group-hover:bg-accent"
+                      className="w-full overflow-hidden rounded-t-sm bg-accent/70 transition-all group-hover:bg-accent"
                       style={{ height: `${bucket.requests > 0 ? pct : 3}%`, opacity: bucket.requests > 0 ? 1 : 0.18 }}
                     >
                       {bucket.errors > 0 ? (
@@ -313,8 +313,8 @@ export default function ProjectAnalyticsTab({ project }: { project: Project }) {
                   onClick={() => void copyText(scriptSnippet, "script")}
                   className="btn-secondary h-7 shrink-0 px-2.5 text-[10.5px]"
                 >
-                  {copiedScript ? <Check className="h-3.5 w-3.5 text-accent" strokeWidth={1.5} /> : <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />}
-                  {copiedScript ? "Copied" : "Copy"}
+                  {copiedScript ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
+                  {copiedScript ? "Copied!" : "Copy"}
                 </button>
               </div>
             </div>
@@ -330,8 +330,8 @@ export default function ProjectAnalyticsTab({ project }: { project: Project }) {
                   onClick={() => void copyText(proxyUrl, "proxy")}
                   className="btn-secondary h-7 shrink-0 px-2.5 text-[10.5px]"
                 >
-                  {copiedProxy ? <Check className="h-3.5 w-3.5 text-accent" strokeWidth={1.5} /> : <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />}
-                  {copiedProxy ? "Copied" : "Copy"}
+                  {copiedProxy ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
+                  {copiedProxy ? "Copied!" : "Copy"}
                 </button>
               </div>
             </div>

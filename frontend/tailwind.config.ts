@@ -17,7 +17,7 @@ const config: Config = {
         "line-strong": "#30333B",
         fg: "#F2F3F5",
         muted: "#A6A8B3",
-        dim: "#8C8F9B",
+        dim: "#747681",
         accent: "#A3E635",
         danger: "#F87171",
         warn: "#FBBF24",
