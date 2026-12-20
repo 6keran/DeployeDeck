@@ -247,19 +247,19 @@ export default function AddProjectModal({
       open={open}
       onClose={onClose}
       labelledBy="add-project-title"
-      className="max-w-[560px] overflow-hidden rounded-xl border border-line bg-[#0c0d10] shadow-[0_30px_100px_rgba(0,0,0,0.75)]"
+      className="max-w-[560px] overflow-hidden rounded-xl border border-line bg-[#0c0d10]"
     >
       <div className="flex items-start justify-between gap-4 border-b border-line px-6 py-4">
         <div>
           <h2 id="add-project-title" className="text-[15px] font-medium text-fg">
             New Project
           </h2>
-          <p className="mt-0.5 text-[12px] text-dim">
-            Deploy any GitHub repository with automatic stack detection.
+          <p className="mt-1 text-[12px] text-dim">
+            Deploy any GitHub repository with automatic stack detection
           </p>
         </div>
-        <button type="button" onClick={onClose} className="icon-btn h-7 w-7" aria-label="Close">
-          <X className="h-3.5 w-3.5" />
+        <button type="button" onClick={onClose} className="icon-btn h-8 w-8" aria-label="Close">
+          <X className="h-4 w-4" strokeWidth={1.5} />
         </button>
       </div>
 

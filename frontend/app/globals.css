@@ -5,10 +5,21 @@
 :root {
   color-scheme: dark;
   --background: #090a0c;
+  --surface-canvas: #090a0c;
+  --surface-panel: #0d0f12;
+  --surface-raised: #121418;
+  --surface-recessed: #08090c;
+  --border-hairline: #22242a;
+  --border-strong: #30333b;
+  --text-primary: #f2f3f5;
+  --text-secondary: #a6a8b3;
+  --text-muted: #8c8f9b;
+  --accent: #a3e635;
+  --ease-console: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 * {
-  border-color: #22242a;
+  border-color: var(--border-hairline);
 }
 
 html {
@@ -73,39 +84,33 @@ select {
   font: inherit;
 }
 
-:where(button, a, [role="button"]):focus-visible {
-  outline: 2px solid rgba(163, 230, 53, 0.5);
+:where(button, a, input, textarea, select, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid rgba(163, 230, 53, 0.72);
   outline-offset: 2px;
-}
-
-input:focus-visible,
-textarea:focus-visible,
-select:focus-visible {
-  outline: none;
 }
 
 @layer components {
   .panel {
-    @apply rounded-lg border border-line bg-panel;
+    @apply rounded-xl border border-line bg-panel;
   }
 
   .panel-header {
-    @apply flex min-h-[46px] items-center justify-between gap-3 border-b border-line px-4 py-2.5;
+    @apply flex min-h-[48px] items-center justify-between gap-3 border-b border-line px-4 py-3;
   }
 
   .panel-title {
-    @apply text-[13px] font-medium tracking-[-0.01em] text-fg;
+    @apply text-[13px] font-medium text-fg;
   }
 
   .panel-caption {
-    @apply text-[11px] leading-4 text-dim;
+    @apply text-[12px] leading-4 text-dim;
   }
 
   .btn-primary,
   .btn-secondary,
   .btn-ghost,
   .btn-danger {
-    @apply inline-flex h-8 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3 text-[12px] font-medium transition duration-150 disabled:cursor-not-allowed disabled:opacity-45;
+    @apply inline-flex h-8 select-none items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-medium transition-[color,background-color,border-color,opacity,transform] duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45;
   }
 
   .btn-primary {
@@ -117,7 +122,7 @@ select:focus-visible {
   }
 
   .btn-ghost {
-    @apply px-2.5 text-muted hover:bg-white/[0.05] hover:text-fg;
+    @apply px-3 text-muted hover:bg-white/[0.05] hover:text-fg;
   }
 
   .btn-danger {
@@ -125,36 +130,36 @@ select:focus-visible {
   }
 
   .icon-btn {
-    @apply inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line bg-panel text-muted transition duration-150 hover:border-line-strong hover:bg-raised hover:text-fg disabled:cursor-not-allowed disabled:opacity-40;
+    @apply inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-panel text-muted transition-[color,background-color,border-color,opacity] duration-150 hover:border-line-strong hover:bg-raised hover:text-fg disabled:cursor-not-allowed disabled:opacity-40;
   }
 
   .input-field {
-    @apply h-9 w-full rounded-md border border-line bg-[#0a0b0d] px-3 text-[12.5px] text-fg outline-none transition duration-150 placeholder:text-dim hover:border-line-strong/80 focus:border-accent/50 focus:ring-2 focus:ring-accent/10;
+    @apply h-9 w-full rounded-lg border border-line bg-[#0a0b0d] px-3 text-[13px] text-fg transition-[border-color,background-color] duration-150 placeholder:text-dim hover:border-line-strong/80 focus:border-accent/60;
   }
 
   .field-label {
-    @apply mb-1.5 block text-[11.5px] font-medium text-muted;
+    @apply mb-1.5 block text-[12px] font-medium text-muted;
   }
 
   .field-hint {
-    @apply mt-1.5 text-[11px] leading-[1.55] text-dim;
+    @apply mt-1.5 text-[12px] leading-5 text-dim;
   }
 
   .chip {
-    @apply inline-flex items-center gap-1.5 rounded-md border border-line bg-white/[0.025] px-2 py-[3px] font-mono text-[10.5px] leading-none text-muted;
+    @apply inline-flex items-center gap-1.5 rounded-md border border-line bg-white/[0.025] px-2 py-1 font-mono text-[11px] leading-none text-muted;
   }
 
   .table-heading {
-    @apply text-left text-[10px] font-medium uppercase tracking-[0.12em] text-dim;
+    @apply text-left text-[12px] font-medium text-dim;
   }
 
   .skeleton {
-    @apply animate-pulse rounded-md bg-white/[0.055];
+    @apply rounded-md bg-white/[0.06];
   }
 }
 
 .log-line {
-  @apply whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.6] tracking-[-0.005em];
+  @apply whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.6];
 }
 
 .line-clamp-2 {

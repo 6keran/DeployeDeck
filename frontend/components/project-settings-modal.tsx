@@ -174,14 +174,14 @@ export default function ProjectSettingsModal({
       open={Boolean(project)}
       onClose={onClose}
       labelledBy="project-settings-modal-title"
-      className="max-w-[580px] overflow-hidden rounded-xl border border-line bg-[#0c0d10] shadow-[0_30px_100px_rgba(0,0,0,0.75)]"
+      className="max-w-[580px] overflow-hidden rounded-xl border border-line bg-[#0c0d10]"
     >
       <div className="flex items-start justify-between gap-4 border-b border-line px-6 py-4">
         <div className="min-w-0">
           <h2 id="project-settings-modal-title" className="truncate text-[15px] font-medium text-fg">
             {project.name} Settings
           </h2>
-          <p className="mt-0.5 truncate font-mono text-[11px] text-dim">{project.repoUrl}</p>
+          <p className="mt-1 truncate font-mono text-[12px] text-dim">{project.repoUrl}</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {onOpenFullDetails ? (
@@ -191,14 +191,14 @@ export default function ProjectSettingsModal({
                 onClose();
                 onOpenFullDetails(project);
               }}
-              className="btn-ghost h-7 px-2 text-[11px]"
+              className="btn-ghost h-8 px-2.5 text-[12px]"
             >
               Overview
-              <ArrowUpRight className="h-3 w-3" />
+              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.5} />
             </button>
           ) : null}
-          <button type="button" onClick={onClose} className="icon-btn h-7 w-7" aria-label="Close">
-            <X className="h-3.5 w-3.5" />
+          <button type="button" onClick={onClose} className="icon-btn h-8 w-8" aria-label="Close">
+            <X className="h-4 w-4" strokeWidth={1.5} />
           </button>
         </div>
       </div>

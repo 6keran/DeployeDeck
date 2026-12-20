@@ -519,8 +519,8 @@ export default function ProjectDetailView({
                       }}
                       className="btn-secondary h-7 px-2 text-[10.5px]"
                     >
-                      {copiedUrl ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
-                      {copiedUrl ? "Copied!" : "Copy URL"}
+                      {copiedUrl ? <Check className="h-3.5 w-3.5 text-accent" strokeWidth={1.5} /> : <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />}
+                      {copiedUrl ? "Copied" : "Copy URL"}
                     </button>
                     <a
                       href={liveUrl}

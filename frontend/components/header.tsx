@@ -58,7 +58,7 @@ export default function Header({
           className="flex shrink-0 items-center gap-2.5 text-left"
         >
           <Logo />
-          <span className="text-[14px] font-semibold tracking-[-0.02em] text-fg">
+          <span className="text-[14px] font-semibold text-fg">
             DeployeDeck
           </span>
         </button>
@@ -74,7 +74,7 @@ export default function Header({
                 key={item.id}
                 type="button"
                 onClick={() => onNavigate(item.id)}
-                className={`h-8 rounded-md px-2.5 text-[12px] font-medium transition ${
+                className={`h-8 rounded-lg px-3 text-[13px] font-medium transition-colors duration-150 ${
                   active
                     ? "bg-white/[0.07] text-fg"
                     : "text-muted hover:bg-white/[0.03] hover:text-fg"
@@ -88,21 +88,21 @@ export default function Header({
 
         <div className="ml-auto flex items-center gap-3">
           {stats ? (
-            <div className="hidden items-center gap-3 font-mono text-[10.5px] text-dim lg:flex">
+            <div className="hidden items-center gap-3 font-mono text-[12px] tabular-nums text-dim lg:flex">
               <span>CPU {stats.cpuUsage.toFixed(0)}%</span>
               <span>RAM {stats.memoryUsage.toFixed(0)}%</span>
             </div>
           ) : null}
 
           <span
-            className={`hidden items-center gap-1.5 rounded-full border border-line bg-panel px-2.5 py-1 text-[10.5px] sm:inline-flex ${
+            className={`hidden items-center gap-1.5 rounded-md border border-line bg-panel px-2.5 py-1 text-[12px] sm:inline-flex ${
               connected ? "text-muted" : "text-danger"
             }`}
             title={connectionError || (connected ? "Realtime connection active" : "Reconnecting")}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                connected ? "bg-emerald-400" : "animate-pulse bg-danger"
+                connected ? "bg-emerald-400" : "bg-danger"
               }`}
             />
             {connected ? "Connected" : "Offline"}
@@ -112,19 +112,19 @@ export default function Header({
 
           {user ? (
             <div className="flex items-center gap-2 border-l border-line pl-3">
-              <span className="hidden items-center gap-1.5 rounded-md border border-line bg-panel px-2 py-1 font-mono text-[10.5px] text-muted sm:inline-flex">
-                <User className="h-3 w-3 text-accent" />
+              <span className="hidden items-center gap-1.5 rounded-md border border-line bg-panel px-2.5 py-1 font-mono text-[12px] text-muted sm:inline-flex">
+                <User className="h-3.5 w-3.5 text-accent" strokeWidth={1.5} />
                 {user.username}
               </span>
               {onLogout ? (
                 <button
                   type="button"
                   onClick={onLogout}
-                  className="icon-btn h-7 w-7 hover:border-danger/30 hover:text-danger"
+                  className="icon-btn h-8 w-8 hover:border-danger/30 hover:text-danger"
                   title="Sign out"
                   aria-label="Sign out"
                 >
-                  <LogOut className="h-3.5 w-3.5" />
+                  <LogOut className="h-4 w-4" strokeWidth={1.5} />
                 </button>
               ) : null}
             </div>

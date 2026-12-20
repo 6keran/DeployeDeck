@@ -81,12 +81,22 @@ function PortalShell({
     };
   }, [socket]);
 
-  const navigate = useCallback((next: ViewId) => {
-    setView(next);
-    setSelectedProject(null);
-    setMobileOpen(false);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+  const scrollToTop = useCallback(() => {
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
   }, []);
+
+  const navigate = useCallback(
+    (next: ViewId) => {
+      setView(next);
+      setSelectedProject(null);
+      setMobileOpen(false);
+      scrollToTop();
+    },
+    [scrollToTop],
+  );
 
   const openLogs = useCallback((deployment: Deployment) => {
     setLogDeployment(deployment);
@@ -96,11 +106,14 @@ function PortalShell({
     setLogDeployment(null);
   }, []);
 
-  const selectProject = useCallback((project: Project) => {
-    setView("projects");
-    setSelectedProject(project);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }, []);
+  const selectProject = useCallback(
+    (project: Project) => {
+      setView("projects");
+      setSelectedProject(project);
+      scrollToTop();
+    },
+    [scrollToTop],
+  );
 
   const contentKey = selectedProject && view === "projects" ? `project-${selectedProject.id}` : view;
 
@@ -205,7 +218,7 @@ export default function PortalApp({ initialView = "projects" }: { initialView?: 
           return;
         }
         setAuthError(
-          error instanceof Error ? error.message : "Could not reach DeployDeck backend API.",
+          error instanceof Error ? error.message : "Could not reach DeployeDeck backend API.",
         );
         setChecking(false);
       });

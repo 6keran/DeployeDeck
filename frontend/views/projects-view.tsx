@@ -294,13 +294,16 @@ export default function ProjectsView({
 
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative flex-1 sm:w-64 sm:flex-initial">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" />
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-dim"
+              strokeWidth={1.5}
+            />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search projects..."
+              placeholder="Search projects"
               aria-label="Search projects"
-              className="input-field h-9 pl-9 text-[12.5px]"
+              className="input-field h-9 pl-9 text-[13px]"
               autoComplete="off"
               spellCheck={false}
             />
@@ -314,7 +317,7 @@ export default function ProjectsView({
                 selectMode ? "border-accent/40 text-accent" : ""
               }`}
             >
-              <CheckSquare className="h-3.5 w-3.5" />
+              <CheckSquare className="h-4 w-4" strokeWidth={1.5} />
               {selectMode ? "Done" : "Select"}
             </button>
           ) : null}
@@ -324,8 +327,8 @@ export default function ProjectsView({
             onClick={() => setAddOpen(true)}
             className="btn-primary h-9 px-3.5 text-[12px]"
           >
-            <Plus className="h-3.5 w-3.5" />
-            + New Project
+            <Plus className="h-4 w-4" strokeWidth={1.5} />
+            New Project
           </button>
         </div>
       </div>

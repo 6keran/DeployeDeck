@@ -63,16 +63,16 @@ export default function LoginPage() {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-canvas px-4 py-12">
-      <div className="w-full max-w-[380px] overflow-hidden rounded-xl border border-line bg-panel shadow-[0_30px_90px_rgba(0,0,0,0.6)]">
+      <div className="w-full max-w-[384px] overflow-hidden rounded-xl border border-line bg-panel">
         <div className="border-b border-line px-6 py-5">
           <div className="flex items-center gap-3">
             <Logo />
             <div>
-              <h1 className="text-[15px] font-semibold tracking-[-0.015em] text-fg">
-                Sign in to DeployDeck
+              <h1 className="text-[15px] font-semibold text-fg">
+                Sign in to DeployeDeck
               </h1>
-              <p className="mt-0.5 text-[11.5px] text-dim">
-                Authenticate to manage projects and containers.
+              <p className="mt-1 text-[12px] text-dim">
+                Authenticate to manage projects and containers
               </p>
             </div>
           </div>
@@ -120,11 +120,11 @@ export default function LoginPage() {
             />
           </div>
 
-          <button type="submit" disabled={submitting} className="btn-primary w-full justify-center">
+          <button type="submit" disabled={submitting} className="btn-primary h-9 w-full justify-center">
             {submitting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} />
             ) : (
-              <LogIn className="h-3.5 w-3.5" />
+              <LogIn className="h-4 w-4" strokeWidth={1.5} />
             )}
             {submitting ? "Signing in…" : "Sign in"}
           </button>

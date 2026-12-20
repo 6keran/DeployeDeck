@@ -101,11 +101,11 @@ export default function StatusBadge({
 
   return (
     <span
-      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium ${style.badge} ${className}`}
+      className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 text-[12px] font-medium ${style.badge} ${className}`}
     >
       <span
         className={`h-1.5 w-1.5 rounded-full ${style.dot} ${
-          style.pulse ? "animate-pulse" : ""
+          style.pulse ? "animate-pulse motion-reduce:animate-none" : ""
         }`}
       />
       {style.label}

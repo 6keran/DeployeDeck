@@ -278,19 +278,19 @@ export default function LogViewerModal({
       open={open}
       onClose={onClose}
       labelledBy="deployment-log-title"
-      className="max-w-6xl overflow-hidden rounded-xl border border-line bg-panel shadow-[0_40px_120px_rgba(0,0,0,0.75)]"
+      className="max-w-6xl overflow-hidden rounded-xl border border-line bg-panel"
       closeOnBackdrop
     >
       <div className="flex max-h-[90vh] min-h-[55vh] flex-col">
         <div className="flex items-center gap-3 border-b border-line px-4 py-3">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-raised text-muted">
-            <Terminal className="h-4 w-4" strokeWidth={1.8} />
+            <Terminal className="h-4 w-4" strokeWidth={1.5} />
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <h2
                 id="deployment-log-title"
-                className="truncate text-[13px] font-medium tracking-[-0.01em] text-fg"
+                className="truncate text-[13px] font-medium text-fg"
               >
                 {shown ? shown.projectName : "Build logs"}
               </h2>
@@ -364,9 +364,9 @@ export default function LogViewerModal({
                 <input
                   value={searchQuery}
                   onChange={(event) => setSearchQuery(event.target.value)}
-                  placeholder="Filter logs..."
+                  placeholder="Filter logs"
                   aria-label="Filter build logs"
-                  className="input-field h-7 pl-7 text-[11px]"
+                  className="input-field h-8 pl-7 text-[12px]"
                 />
               </div>
               <button
@@ -457,7 +457,7 @@ export default function LogViewerModal({
                     key={`${lineNumber}-${line.text.slice(0, 24)}`}
                     className="group flex gap-3 px-3 hover:bg-white/[0.022] sm:px-4"
                   >
-                    <span className="w-8 shrink-0 select-none pt-0.5 text-right font-mono text-[10px] leading-[1.65] tabular-nums text-[#3c3f48] group-hover:text-dim">
+                    <span className="w-8 shrink-0 select-none pt-0.5 text-right font-mono text-[11px] leading-[1.6] tabular-nums text-[#787B87] group-hover:text-muted">
                       {lineNumber}
                     </span>
                     <span className={`log-line min-w-0 flex-1 ${lineColor(line)}`}>{line.text}</span>

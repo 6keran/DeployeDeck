@@ -555,7 +555,7 @@ export default function ProjectRow({
         >
           <div>
             <div className="flex items-center justify-between gap-3">
-              <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-dim">
+              <p className="text-[12px] font-medium text-dim">
                 Recent commits
               </p>
               <button
@@ -621,7 +621,7 @@ export default function ProjectRow({
           </div>
 
           <div>
-            <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-dim">
+            <p className="text-[12px] font-medium text-dim">
               Configuration
             </p>
             <dl className="mt-2.5 grid grid-cols-[118px_minmax(0,1fr)] gap-y-2.5 rounded-md border border-line bg-panel/60 p-3 text-[11px]">

@@ -47,7 +47,7 @@ export default function ProjectCard({
 
   return (
     <article
-      className={`group flex flex-col justify-between rounded-xl border bg-panel p-5 transition duration-150 ${
+      className={`group flex flex-col justify-between rounded-xl border bg-panel p-5 transition-colors duration-150 ${
         selected
           ? "border-accent/45 bg-accent/[0.03]"
           : "border-line hover:border-line-strong hover:bg-[#111318]"
@@ -69,12 +69,12 @@ export default function ProjectCard({
               <button
                 type="button"
                 onClick={() => onSelectProject(project)}
-                className="truncate text-left text-[15px] font-semibold tracking-[-0.015em] text-fg transition hover:text-accent"
+                className="truncate text-left text-[15px] font-semibold text-fg transition-colors duration-150 hover:text-accent"
               >
                 {project.name}
               </button>
             ) : (
-              <h3 className="truncate text-[15px] font-semibold tracking-[-0.015em] text-fg">
+              <h3 className="truncate text-[15px] font-semibold text-fg">
                 {project.name}
               </h3>
             )}
@@ -83,20 +83,20 @@ export default function ProjectCard({
           <StatusBadge status={badgeStatus} />
         </div>
 
-        <div className="mt-3 min-h-[22px]">
+        <div className="mt-3 min-h-[24px]">
           {primaryUrl ? (
             <a
               href={primaryUrl}
               target="_blank"
               rel="noreferrer"
               title={primaryUrl}
-              className="inline-flex max-w-full items-center gap-1.5 font-mono text-[12px] text-muted transition hover:text-fg"
+              className="inline-flex max-w-full items-center gap-1.5 font-mono text-[12px] text-muted transition-colors duration-150 hover:text-fg"
             >
               <span className="truncate">{primaryUrl}</span>
-              <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-dim" />
+              <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-dim" strokeWidth={1.5} />
             </a>
           ) : (
-            <span className="font-mono text-[11.5px] text-dim">
+            <span className="font-mono text-[12px] text-dim">
               Not live yet — deploy to generate URL
             </span>
           )}
@@ -111,9 +111,9 @@ export default function ProjectCard({
           className="btn-primary h-8 flex-1 text-[12px]"
         >
           {building ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
           ) : (
-            <Rocket className="h-3.5 w-3.5" />
+            <Rocket className="h-3.5 w-3.5" strokeWidth={1.5} />
           )}
           {building ? "Building…" : "Deploy"}
         </button>
@@ -123,7 +123,7 @@ export default function ProjectCard({
           onClick={() => onOpenLogs(project)}
           className="btn-secondary h-8 px-3 text-[12px]"
         >
-          <ScrollText className="h-3.5 w-3.5" />
+          <ScrollText className="h-3.5 w-3.5" strokeWidth={1.5} />
           Logs
         </button>
 
@@ -132,7 +132,7 @@ export default function ProjectCard({
           onClick={() => onOpenSettings(project)}
           className="btn-secondary h-8 px-3 text-[12px]"
         >
-          <Settings className="h-3.5 w-3.5" />
+          <Settings className="h-3.5 w-3.5" strokeWidth={1.5} />
           Settings
         </button>
       </div>
