@@ -8,6 +8,7 @@ import {
   ExternalLink,
   GitBranch,
   Github,
+  Globe,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -40,6 +41,7 @@ interface ProjectRowProps {
   onDelete: (project: Project) => Promise<void>;
   onOpenLogs: (deployment: Deployment) => void;
   onSelectProject?: (project: Project) => void;
+  onProjectUpdated?: (updated: Project) => void;
 }
 
 export default function ProjectRow({
@@ -52,6 +54,7 @@ export default function ProjectRow({
   onDelete,
   onOpenLogs,
   onSelectProject,
+  onProjectUpdated,
 }: ProjectRowProps) {
   const { pushToast } = useToast();
   const [commits, setCommits] = useState<Commit[]>([]);
@@ -61,6 +64,10 @@ export default function ProjectRow({
   const [expanded, setExpanded] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [domainOpen, setDomainOpen] = useState(false);
+  const [domainDraft, setDomainDraft] = useState(project.customDomain || "");
+  const [savingDomain, setSavingDomain] = useState(false);
+  const [domainError, setDomainError] = useState<string | null>(null);
   const [envRows, setEnvRows] = useState<EnvVarDraft[]>([]);
   const [envLoading, setEnvLoading] = useState(false);
   const [envLoaded, setEnvLoaded] = useState(false);
@@ -165,9 +172,14 @@ export default function ProjectRow({
     }
   };
 
+  useEffect(() => {
+    setDomainDraft(project.customDomain || "");
+  }, [project.customDomain]);
+
   const { primaryUrl: appUrl, fallbackUrl } = resolveProjectLiveUrls(
     project.publicUrl,
     project.currentHostPort,
+    project.customDomain,
   );
   const isLive =
     project.currentDeploymentStatus === "success" &&
@@ -183,6 +195,29 @@ export default function ProjectRow({
     } finally {
       setDeleting(false);
       setConfirmDelete(false);
+    }
+  };
+
+  const handleSaveDomain = async () => {
+    if (savingDomain) return;
+    setSavingDomain(true);
+    setDomainError(null);
+    try {
+      const cleaned = domainDraft.trim();
+      const res = await api.updateProjectDomain(project.id, cleaned || null);
+      onProjectUpdated?.(res.project);
+      setDomainOpen(false);
+      pushToast({
+        type: "success",
+        title: res.project.customDomain ? "Custom domain updated" : "Custom domain cleared",
+        message: res.project.customDomain
+          ? `Live URL updated to https://${res.project.customDomain} and synced to Caddy.`
+          : `Reverted to default subdomain (${res.project.publicUrl || project.slug}).`,
+      });
+    } catch (err) {
+      setDomainError(err instanceof Error ? err.message : "Could not save custom domain.");
+    } finally {
+      setSavingDomain(false);
     }
   };
 
@@ -362,6 +397,26 @@ export default function ProjectRow({
 
           <button
             type="button"
+            onClick={() => {
+              setDomainError(null);
+              setDomainDraft(project.customDomain || "");
+              setDomainOpen((cur) => !cur);
+            }}
+            className={`btn-secondary h-7 px-2 text-[11px] ${
+              project.customDomain ? "border-accent/30 text-accent" : ""
+            }`}
+            title={
+              project.customDomain
+                ? `Custom domain: ${project.customDomain}`
+                : "Set custom domain"
+            }
+          >
+            <Globe className="h-3 w-3" />
+            Domain
+          </button>
+
+          <button
+            type="button"
             onClick={() => setExpanded(true)}
             className="btn-secondary h-7 px-2 text-[11px]"
             title="Configure environment variables"
@@ -396,6 +451,72 @@ export default function ProjectRow({
         </div>
         </div>
       </div>
+
+      {domainOpen ? (
+        <div className="border-t border-line bg-[#0a0b0d] px-4 py-3">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <Globe className="h-3.5 w-3.5 shrink-0 text-accent" />
+              <input
+                value={domainDraft}
+                onChange={(e) => {
+                  setDomainError(null);
+                  setDomainDraft(e.target.value);
+                }}
+                placeholder="e.g. aruu.duckdns.org"
+                disabled={savingDomain}
+                className="input-field h-8 flex-1 font-mono text-[11.5px]"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleSaveDomain()}
+                disabled={savingDomain}
+                className="btn-primary h-8 px-3 text-[11px]"
+              >
+                {savingDomain ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Save className="h-3 w-3" />
+                )}
+                Save Domain
+              </button>
+              {project.customDomain ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDomainDraft("");
+                    setDomainError(null);
+                  }}
+                  disabled={savingDomain}
+                  className="btn-secondary h-8 px-2.5 text-[11px]"
+                >
+                  Clear
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setDomainOpen(false)}
+                disabled={savingDomain}
+                className="btn-secondary h-8 px-2.5 text-[11px]"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+          {domainError ? (
+            <p className="mt-2 text-[11px] text-danger">{domainError}</p>
+          ) : (
+            <p className="mt-1.5 text-[10.5px] text-dim">
+              Leave blank and save to remove the custom domain. Caddy updates live without
+              rebuilding.
+            </p>
+          )}
+        </div>
+      ) : null}
 
       {confirmDelete ? (
         <div className="flex flex-col gap-3 border-t border-danger/15 bg-danger/[0.045] px-4 py-3 sm:flex-row sm:items-center">

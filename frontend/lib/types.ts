@@ -55,6 +55,7 @@ export interface Project {
   customDockerfile: string | null;
   slug: string;
   publicUrl: string | null;
+  customDomain: string | null;
   imageBase: string;
   currentDeploymentId: number | null;
   createdAt: string;
@@ -189,6 +190,7 @@ export interface UpdateProjectPayload {
   healthCheckPath?: string;
   healthCheckTimeout?: number;
   customDockerfile?: string | null;
+  customDomain?: string | null;
 }
 
 export type DeploymentStatus = "queued" | "running" | "success" | "failed";
@@ -329,5 +331,6 @@ export interface CreateProjectPayload {
   dockerImage: string;
   containerPort: number;
   customDockerfile?: string | null;
+  customDomain?: string | null;
   envVars?: EnvVar[];
 }

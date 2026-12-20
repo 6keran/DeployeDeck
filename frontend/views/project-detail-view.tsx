@@ -213,7 +213,7 @@ export default function ProjectDetailView({
   const hostPort = overview?.currentDeployment?.hostPort ?? project.currentHostPort ?? null;
   const resolvedUrls =
     isContainerRunning && hostPort
-      ? resolveProjectLiveUrls(project.publicUrl, hostPort)
+      ? resolveProjectLiveUrls(project.publicUrl, hostPort, project.customDomain)
       : { primaryUrl: null, fallbackUrl: null };
   const liveUrl = resolvedUrls.primaryUrl;
   const fallbackUrl = resolvedUrls.fallbackUrl;

@@ -225,7 +225,11 @@ ensureColumn("projects", "health_check_timeout", "INTEGER NOT NULL DEFAULT 30");
 ensureColumn("projects", "custom_dockerfile", "TEXT");
 ensureColumn("projects", "slug", "TEXT");
 ensureColumn("projects", "public_url", "TEXT");
+ensureColumn("projects", "custom_domain", "TEXT");
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_slug ON projects(slug);");
+db.exec(
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_custom_domain ON projects(custom_domain COLLATE NOCASE) WHERE custom_domain IS NOT NULL AND custom_domain != '';",
+);
 
 const missingSecretProjects = db
   .prepare("SELECT id FROM projects WHERE webhook_secret IS NULL OR webhook_secret = ''")
@@ -557,6 +561,7 @@ interface ProjectRecord {
   customDockerfile: string | null;
   slug: string;
   publicUrl: string | null;
+  customDomain: string | null;
   imageBase: string;
   currentDeploymentId: number | null;
   createdAt: string;
@@ -673,6 +678,7 @@ interface CreateProjectInput {
   healthCheckTimeout: number;
   customDockerfile: string | null;
   slug: string;
+  customDomain: string | null;
   imageBase: string;
 }
 
@@ -987,6 +993,7 @@ const PROJECT_SELECT = `
     p.custom_dockerfile AS customDockerfile,
     COALESCE(NULLIF(p.slug, ''), p.image_base) AS slug,
     p.public_url AS publicUrl,
+    p.custom_domain AS customDomain,
     p.image_base AS imageBase,
     p.current_deployment_id AS currentDeploymentId,
     p.created_at AS createdAt,
@@ -1019,7 +1026,11 @@ function hydrateProjectRow(row: RawProjectRow): ProjectRecord {
     healthCheckTimeout: Number(rest.healthCheckTimeout) || 30,
     customDockerfile: rest.customDockerfile ?? null,
     slug: slugifyProjectName(rest.slug || rest.imageBase || rest.name),
+    customDomain: rest.customDomain ? String(rest.customDomain).trim().toLowerCase() || null : null,
     publicUrl:
+      (rest.customDomain
+        ? `${ENABLE_HTTPS ? "https" : "http"}://${String(rest.customDomain).trim().toLowerCase()}`
+        : null) ||
       rest.publicUrl ||
       (CONFIGURED_BASE_DOMAIN
         ? buildProjectPublicUrl(
@@ -1588,9 +1599,76 @@ function normalizeDomainName(input: unknown): string {
     raw.length > 253 ||
     !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(raw)
   ) {
-    throw new HttpError(400, "Enter a valid domain name such as app.example.com.");
+    throw new HttpError(400, "Enter a valid domain name such as aruu.duckdns.org.");
   }
   return raw;
+}
+
+function normalizeOptionalCustomDomain(input: unknown): string | null {
+  if (input === undefined || input === null) return null;
+  const trimmed = String(input).trim();
+  if (!trimmed) return null;
+  return normalizeDomainName(trimmed);
+}
+
+async function assertCustomDomainAvailable(
+  domain: string,
+  excludeProjectId?: number,
+): Promise<void> {
+  const baseDomain = await resolveBaseDomain();
+  if (
+    domain.toLowerCase() === baseDomain.toLowerCase() ||
+    domain.toLowerCase() === `portal.${baseDomain}`.toLowerCase()
+  ) {
+    throw new HttpError(409, `Domain ${domain} is reserved for the DeployDeck portal.`);
+  }
+
+  const clashProject = (
+    excludeProjectId !== undefined
+      ? db
+          .prepare(
+            "SELECT id, name FROM projects WHERE custom_domain = ? COLLATE NOCASE AND id != ? LIMIT 1",
+          )
+          .get(domain, excludeProjectId)
+      : db
+          .prepare("SELECT id, name FROM projects WHERE custom_domain = ? COLLATE NOCASE LIMIT 1")
+          .get(domain)
+  ) as { id: number; name: string } | undefined;
+
+  if (clashProject) {
+    throw new HttpError(
+      409,
+      `Custom domain "${domain}" is already used by project "${clashProject.name}".`,
+    );
+  }
+
+  const clashExtra = (
+    excludeProjectId !== undefined
+      ? db
+          .prepare(
+            "SELECT project_id AS projectId FROM project_domains WHERE domain = ? COLLATE NOCASE AND project_id != ? LIMIT 1",
+          )
+          .get(domain, excludeProjectId)
+      : db
+          .prepare("SELECT project_id AS projectId FROM project_domains WHERE domain = ? COLLATE NOCASE LIMIT 1")
+          .get(domain)
+  ) as { projectId: number } | undefined;
+
+  if (clashExtra) {
+    throw new HttpError(409, `Domain "${domain}" is already assigned to another project.`);
+  }
+}
+
+function resolveProjectLivePublicUrl(
+  slug: string,
+  customDomain: string | null | undefined,
+  baseDomain: string,
+): string {
+  const scheme = ENABLE_HTTPS ? "https" : "http";
+  if (customDomain && customDomain.trim()) {
+    return `${scheme}://${customDomain.trim().toLowerCase()}`;
+  }
+  return buildProjectPublicUrl(slug, baseDomain, ENABLE_HTTPS);
 }
 
 function normalizeWebhookProvider(input: unknown, url: string): "discord" | "slack" | "custom" {
@@ -1685,12 +1763,18 @@ async function collectActiveCaddyRoutes(): Promise<CaddyRouteEntry[]> {
       `SELECT
          p.id AS projectId,
          COALESCE(NULLIF(p.slug, ''), p.image_base) AS slug,
+         p.custom_domain AS customDomain,
          d.host_port AS hostPort
        FROM projects p
        JOIN deployments d ON d.id = p.current_deployment_id
        WHERE d.status = 'success' AND d.host_port IS NOT NULL`,
     )
-    .all() as Array<{ projectId: number; slug: string; hostPort: number }>;
+    .all() as Array<{
+    projectId: number;
+    slug: string;
+    customDomain: string | null;
+    hostPort: number;
+  }>;
 
   const stoppedProjectIds = new Set<number>();
   try {
@@ -1730,12 +1814,21 @@ async function collectActiveCaddyRoutes(): Promise<CaddyRouteEntry[]> {
 
   return rows
     .filter((row) => !stoppedProjectIds.has(row.projectId))
-    .map((row) => ({
-      projectId: row.projectId,
-      slug: slugifyProjectName(row.slug),
-      hostPort: row.hostPort,
-      customDomains: customDomainMap.get(row.projectId) || [],
-    }));
+    .map((row) => {
+      const mergedCustom = [...(customDomainMap.get(row.projectId) || [])];
+      if (row.customDomain?.trim()) {
+        const normalized = row.customDomain.trim().toLowerCase();
+        if (!mergedCustom.some((d) => d.toLowerCase() === normalized)) {
+          mergedCustom.unshift(normalized);
+        }
+      }
+      return {
+        projectId: row.projectId,
+        slug: slugifyProjectName(row.slug),
+        hostPort: row.hostPort,
+        customDomains: mergedCustom,
+      };
+    });
 }
 
 function runCaddySync(logFn?: LogFn): Promise<{ result: CaddySyncResult; baseDomain: string }> {
@@ -1745,11 +1838,17 @@ function runCaddySync(logFn?: LogFn): Promise<{ result: CaddySyncResult; baseDom
       try {
         const baseDomain = await resolveBaseDomain();
         const allProjects = db
-          .prepare("SELECT id, name, slug, image_base FROM projects")
-          .all() as Array<{ id: number; name: string; slug: string | null; image_base: string }>;
+          .prepare("SELECT id, name, slug, custom_domain AS customDomain, image_base FROM projects")
+          .all() as Array<{
+          id: number;
+          name: string;
+          slug: string | null;
+          customDomain: string | null;
+          image_base: string;
+        }>;
         for (const row of allProjects) {
           const cleanSlug = slugifyProjectName(row.slug || row.image_base || row.name);
-          const publicUrl = buildProjectPublicUrl(cleanSlug, baseDomain, ENABLE_HTTPS);
+          const publicUrl = resolveProjectLivePublicUrl(cleanSlug, row.customDomain, baseDomain);
           db.prepare("UPDATE projects SET slug = ?, public_url = ? WHERE id = ?").run(
             cleanSlug,
             publicUrl,
@@ -2233,8 +2332,12 @@ async function startProjectContainer(options: {
   const userKeys = new Set(envVars.map((entry) => entry.key));
   const baseDomain = await resolveBaseDomain();
   const cleanSlug = slugifyProjectName(project.slug || project.imageBase || project.name);
-  const externalHostname = `${cleanSlug}.${baseDomain}`;
-  const publicUrl = buildProjectPublicUrl(cleanSlug, baseDomain, ENABLE_HTTPS);
+  const subdomainHost = `${cleanSlug}.${baseDomain}`;
+  const externalHostname = project.customDomain || subdomainHost;
+  const publicUrl = resolveProjectLivePublicUrl(cleanSlug, project.customDomain, baseDomain);
+  const allowedHosts = project.customDomain
+    ? `${project.customDomain},${subdomainHost},127.0.0.1,localhost`
+    : `${subdomainHost},127.0.0.1,localhost`;
 
   const defaultEnvMap: Record<string, string> = {
     NODE_ENV: "production",
@@ -2242,6 +2345,7 @@ async function startProjectContainer(options: {
     HOST: "0.0.0.0",
     RENDER_EXTERNAL_HOSTNAME: externalHostname,
     PUBLIC_URL: publicUrl,
+    ALLOWED_HOSTS: allowedHosts,
   };
   const defaultEnvArgs: string[] = [];
   for (const [key, value] of Object.entries(defaultEnvMap)) {
@@ -2965,7 +3069,7 @@ async function executeDeployment(deploymentId: number): Promise<void> {
         containerId,
         hostPort,
         healthPath: project.healthCheckPath || "/",
-        hostHeader: `${healthSlug}.${healthBaseDomain}`,
+        hostHeader: project.customDomain || `${healthSlug}.${healthBaseDomain}`,
         timeoutSeconds: project.healthCheckTimeout || 30,
         log,
       });
@@ -3035,7 +3139,7 @@ async function executeDeployment(deploymentId: number): Promise<void> {
     ).run(deploymentId, finishedAt, project.id);
 
     const { baseDomain } = await runCaddySync(log);
-    const livePublicUrl = buildProjectPublicUrl(project.slug, baseDomain, ENABLE_HTTPS);
+    const livePublicUrl = resolveProjectLivePublicUrl(project.slug, project.customDomain, baseDomain);
     db.prepare("UPDATE projects SET public_url = ? WHERE id = ?").run(livePublicUrl, project.id);
 
     log(
@@ -3593,11 +3697,16 @@ app.post(
       throw new HttpError(409, "A project with that name already exists.");
     }
 
+    const customDomain = normalizeOptionalCustomDomain(body.customDomain);
+    if (customDomain) {
+      await assertCustomDomainAvailable(customDomain);
+    }
+
     const slug = uniqueProjectSlug(
       body.slug !== undefined ? String(body.slug || name) : name,
     );
     const baseDomain = await resolveBaseDomain();
-    const publicUrl = buildProjectPublicUrl(slug, baseDomain, ENABLE_HTTPS);
+    const publicUrl = resolveProjectLivePublicUrl(slug, customDomain, baseDomain);
 
     const input: CreateProjectInput = {
       name,
@@ -3616,14 +3725,15 @@ app.post(
       healthCheckTimeout,
       customDockerfile,
       slug,
+      customDomain,
       imageBase: uniqueImageBase(name),
     };
 
     const result = db
       .prepare(
         `INSERT INTO projects
-          (name, repo_url, branch, test_command, docker_image, container_port, host_port, root_dir, dockerfile_path, restart_policy, use_build_cache, webhook_secret, health_check_path, health_check_timeout, custom_dockerfile, slug, public_url, image_base, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (name, repo_url, branch, test_command, docker_image, container_port, host_port, root_dir, dockerfile_path, restart_policy, use_build_cache, webhook_secret, health_check_path, health_check_timeout, custom_dockerfile, slug, public_url, custom_domain, image_base, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
@@ -3643,6 +3753,7 @@ app.post(
         input.customDockerfile,
         input.slug,
         publicUrl,
+        input.customDomain,
         input.imageBase,
         nowIso(),
       );
@@ -3652,6 +3763,10 @@ app.post(
 
     if (envVars.length > 0) {
       await replaceProjectEnvVars(project.id, envVars);
+    }
+
+    if (customDomain) {
+      void runCaddySync();
     }
 
     res.status(201).json(project);
@@ -3734,15 +3849,22 @@ app.patch(
         : name !== current.name
           ? uniqueProjectSlug(name, id)
           : current.slug;
+    const customDomain =
+      body.customDomain !== undefined
+        ? normalizeOptionalCustomDomain(body.customDomain)
+        : current.customDomain;
+    if (customDomain && customDomain !== current.customDomain) {
+      await assertCustomDomainAvailable(customDomain, id);
+    }
     const baseDomain = await resolveBaseDomain();
-    const publicUrl = buildProjectPublicUrl(slug, baseDomain, ENABLE_HTTPS);
+    const publicUrl = resolveProjectLivePublicUrl(slug, customDomain, baseDomain);
 
     db.prepare(
       `UPDATE projects
        SET name = ?, branch = ?, root_dir = ?, dockerfile_path = ?,
            container_port = ?, host_port = ?, test_command = ?, docker_image = ?,
            restart_policy = ?, use_build_cache = ?, health_check_path = ?, health_check_timeout = ?, custom_dockerfile = ?,
-           slug = ?, public_url = ?
+           slug = ?, public_url = ?, custom_domain = ?
        WHERE id = ?`,
     ).run(
       name,
@@ -3760,16 +3882,45 @@ app.patch(
       customDockerfile,
       slug,
       publicUrl,
+      customDomain,
       id,
     );
 
-    if (slug !== current.slug) {
+    if (slug !== current.slug || customDomain !== current.customDomain) {
       await runCaddySync();
     }
 
     const updated = getProject(id);
     if (!updated) throw new HttpError(500, "Project updated but could not be reloaded.");
     res.json(updated);
+  }),
+);
+
+app.put(
+  "/api/projects/:id/domain",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    const current = getProjectOrThrow(id);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawDomain = body.customDomain !== undefined ? body.customDomain : body.domain;
+    const customDomain = normalizeOptionalCustomDomain(rawDomain);
+
+    if (customDomain && customDomain !== current.customDomain) {
+      await assertCustomDomainAvailable(customDomain, id);
+    }
+
+    const baseDomain = await resolveBaseDomain();
+    const publicUrl = resolveProjectLivePublicUrl(current.slug, customDomain, baseDomain);
+    db.prepare("UPDATE projects SET custom_domain = ?, public_url = ? WHERE id = ?").run(
+      customDomain,
+      publicUrl,
+      id,
+    );
+
+    const { result: caddy } = await runCaddySync();
+    const updated = getProject(id);
+    if (!updated) throw new HttpError(500, "Project updated but could not be reloaded.");
+    res.json({ project: updated, caddy });
   }),
 );
 

@@ -40,6 +40,7 @@ export default function ProjectSettingsTab({
   // Core settings form
   const [name, setName] = useState(project.name);
   const [branch, setBranch] = useState(project.branch);
+  const [customDomain, setCustomDomain] = useState(project.customDomain || "");
   const [rootDir, setRootDir] = useState(project.rootDir || ".");
   const [dockerfilePath, setDockerfilePath] = useState(project.dockerfilePath || "Dockerfile");
   const [hostPort, setHostPort] = useState(project.hostPort ? String(project.hostPort) : "");
@@ -81,6 +82,7 @@ export default function ProjectSettingsTab({
   useEffect(() => {
     setName(project.name);
     setBranch(project.branch);
+    setCustomDomain(project.customDomain || "");
     setRootDir(project.rootDir || ".");
     setDockerfilePath(project.dockerfilePath || "Dockerfile");
     setHostPort(project.hostPort ? String(project.hostPort) : "");
@@ -117,6 +119,7 @@ export default function ProjectSettingsTab({
       const updated = await api.updateProject(project.id, {
         name: name.trim(),
         branch: branch.trim(),
+        customDomain: customDomain.trim() ? customDomain.trim() : null,
         rootDir: rootDir.trim() || ".",
         dockerfilePath: dockerfilePath.trim() || "Dockerfile",
         hostPort: hostPort.trim() ? Number(hostPort) : null,
@@ -334,6 +337,15 @@ export default function ProjectSettingsTab({
                 value={branch}
                 onChange={(e) => setBranch(e.target.value)}
                 required
+                className="input-field font-mono text-[12px]"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="field-label">Custom Domain (Primary Live URL — optional)</label>
+              <input
+                value={customDomain}
+                onChange={(e) => setCustomDomain(e.target.value)}
+                placeholder="e.g. aruu.duckdns.org"
                 className="input-field font-mono text-[12px]"
               />
             </div>

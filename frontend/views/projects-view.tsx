@@ -408,6 +408,11 @@ export default function ProjectsView({
               onDelete={removeProject}
               onOpenLogs={onOpenLogs}
               onSelectProject={onSelectProject}
+              onProjectUpdated={(updated) =>
+                setProjects((current) =>
+                  current.map((item) => (item.id === updated.id ? updated : item)),
+                )
+              }
             />
           ))}
         </section>

@@ -72,9 +72,11 @@ export function deployedAppUrl(hostPort: number | null | undefined): string | nu
 export function resolveProjectLiveUrls(
   publicUrl: string | null | undefined,
   hostPort: number | null | undefined,
+  customDomain?: string | null,
 ): { primaryUrl: string | null; fallbackUrl: string | null } {
   const fallbackUrl = deployedAppUrl(hostPort);
-  const primaryUrl = publicUrl?.trim() || fallbackUrl;
+  const customUrl = customDomain?.trim() ? `https://${customDomain.trim().toLowerCase()}` : null;
+  const primaryUrl = customUrl || publicUrl?.trim() || fallbackUrl;
   return {
     primaryUrl: primaryUrl || null,
     fallbackUrl: fallbackUrl && fallbackUrl !== primaryUrl ? fallbackUrl : null,
@@ -183,6 +185,12 @@ export const api = {
     request<Project>(`/api/projects/${id}`, {
       method: "PATCH",
       body: JSON.stringify(input),
+    }),
+
+  updateProjectDomain: (id: number, customDomain: string | null) =>
+    request<{ project: Project }>(`/api/projects/${id}/domain`, {
+      method: "PUT",
+      body: JSON.stringify({ customDomain }),
     }),
 
   rotateWebhookSecret: (id: number) =>

@@ -40,6 +40,7 @@ const EMPTY_FORM = {
   name: "",
   repoUrl: "",
   branch: "main",
+  customDomain: "",
   testCommand: "",
   dockerImage: "",
   containerPort: "3000",
@@ -223,6 +224,7 @@ export default function AddProjectModal({
       dockerImage: form.dockerImage.trim(),
       containerPort: port,
       ...(customDockerfile.trim() ? { customDockerfile: customDockerfile.trim() } : {}),
+      ...(form.customDomain.trim() ? { customDomain: form.customDomain.trim() } : {}),
       ...(envVars.length > 0 ? { envVars } : {}),
     };
 
@@ -560,6 +562,28 @@ export default function AddProjectModal({
                     />
                   </div>
                 </div>
+              </div>
+
+              <div className="mt-4">
+                <label htmlFor="custom-domain" className="field-label">
+                  Custom Domain <span className="font-normal text-dim">— optional</span>
+                </label>
+                <div className="relative">
+                  <Globe className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" />
+                  <input
+                    id="custom-domain"
+                    value={form.customDomain}
+                    onChange={(event) => update("customDomain", event.target.value)}
+                    className="input-field pl-9 font-mono text-[12px]"
+                    placeholder="e.g. aruu.duckdns.org"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </div>
+                <p className="field-hint">
+                  Routes this domain via Caddy with automatic HTTPS alongside your default
+                  subdomain.
+                </p>
               </div>
             </section>
 
