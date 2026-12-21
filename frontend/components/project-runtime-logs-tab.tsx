@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Loader2, Radio, RefreshCw, Search, Terminal } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, getApiAuthToken } from "@/lib/api";
 
 function lineTone(line: string): string {
   if (/\b(error|err|fatal|exception|unhandled|failed)\b/i.test(line)) return "text-danger";
@@ -48,34 +48,68 @@ export default function ProjectRuntimeLogsTab({ projectId }: { projectId: number
     if (!liveTail || !exists) return;
 
     const url = api.getProjectRuntimeLogsStreamUrl(projectId, 100);
-    const source = new EventSource(url, { withCredentials: true });
+    const controller = new AbortController();
     let initialized = false;
 
-    source.onmessage = (event) => {
+    const consume = async () => {
       try {
-        const parsed = JSON.parse(event.data) as { line?: string };
-        if (!parsed.line) return;
-        setRawLogs((current) => {
-          if (!initialized) {
-            initialized = true;
-            return parsed.line || "";
-          }
-          const combined = current ? `${current}\n${parsed.line}` : parsed.line || "";
-          const lines = combined.split("\n");
-          return lines.length > 1200 ? lines.slice(-1200).join("\n") : combined;
+        const token = getApiAuthToken();
+        const response = await fetch(url, {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          credentials: "omit",
+          cache: "no-store",
+          signal: controller.signal,
         });
+        if (!response.ok || !response.body) {
+          setLiveTail(false);
+          return;
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() ?? "";
+
+          for (const frame of frames) {
+            for (const line of frame.split("\n")) {
+              if (!line.startsWith("data:")) continue;
+              const rawJson = line.slice(5).trim();
+              if (!rawJson) continue;
+              try {
+                const parsed = JSON.parse(rawJson) as { line?: string };
+                if (!parsed.line) continue;
+                setRawLogs((current) => {
+                  if (!initialized) {
+                    initialized = true;
+                    return parsed.line || "";
+                  }
+                  const combined = current ? `${current}\n${parsed.line}` : parsed.line || "";
+                  const logLines = combined.split("\n");
+                  return logLines.length > 1200 ? logLines.slice(-1200).join("\n") : combined;
+                });
+              } catch {
+                // Ignore malformed SSE chunks.
+              }
+            }
+          }
+        }
       } catch {
-        // Ignore malformed SSE chunks.
+        if (!controller.signal.aborted) {
+          setLiveTail(false);
+        }
       }
     };
 
-    source.onerror = () => {
-      setLiveTail(false);
-      source.close();
-    };
+    void consume();
 
     return () => {
-      source.close();
+      controller.abort();
     };
   }, [liveTail, exists, projectId]);
 

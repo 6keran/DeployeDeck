@@ -10,6 +10,7 @@ import {
 } from "react";
 import { io, type Socket } from "socket.io-client";
 import { getSocketUrl } from "@/lib/api";
+import { useAuth } from "./auth-provider";
 
 interface SocketContextValue {
   socket: Socket | null;
@@ -24,14 +25,22 @@ const SocketContext = createContext<SocketContextValue>({
 });
 
 export function SocketProvider({ children }: { children: ReactNode }) {
+  const { token } = useAuth();
   const [socket, setSocket] = useState<Socket | null>(null);
   const [connected, setConnected] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!token) {
+      setSocket(null);
+      setConnected(false);
+      setConnectionError(null);
+      return;
+    }
+
     const instance = io(getSocketUrl(), {
       autoConnect: true,
-      withCredentials: true,
+      auth: { token },
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1_000,
@@ -64,7 +73,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       instance.removeAllListeners();
       instance.disconnect();
     };
-  }, []);
+  }, [token]);
 
   const value = useMemo(
     () => ({ socket, connected, connectionError }),

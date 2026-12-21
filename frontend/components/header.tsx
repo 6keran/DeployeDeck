@@ -120,8 +120,8 @@ export default function Header({
           <NotificationBell />
 
           {user ? (
-            <div className="hidden items-center gap-2 border-l border-line pl-3 sm:flex">
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-panel px-2 py-1 font-mono text-[10.5px] text-muted">
+            <div className="flex items-center gap-2 border-l border-line pl-3">
+              <span className="hidden items-center gap-1.5 rounded-md border border-line bg-panel px-2 py-1 font-mono text-[10.5px] text-muted sm:inline-flex">
                 <User className="h-3 w-3 text-accent" />
                 {user.username}
               </span>
@@ -129,11 +129,12 @@ export default function Header({
                 <button
                   type="button"
                   onClick={onLogout}
-                  className="icon-btn h-7 w-7 hover:border-danger/30 hover:text-danger"
-                  title="Sign out"
-                  aria-label="Sign out"
+                  className="btn-secondary h-7 px-2.5 text-[11px] hover:border-danger/30 hover:text-danger"
+                  title="Logout"
+                  aria-label="Logout"
                 >
                   <LogOut className="h-3.5 w-3.5" />
+                  <span>Logout</span>
                 </button>
               ) : null}
             </div>

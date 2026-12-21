@@ -174,7 +174,7 @@ export default function ProjectSettingsModal({
       open={Boolean(project)}
       onClose={onClose}
       labelledBy="project-settings-modal-title"
-      className="max-w-[580px] overflow-hidden rounded-xl border border-line bg-[#0c0d10]"
+      className="max-w-[580px] overflow-hidden rounded-lg border border-line bg-panel"
     >
       <div className="flex items-start justify-between gap-4 border-b border-line px-6 py-4">
         <div className="min-w-0">
@@ -255,13 +255,13 @@ export default function ProjectSettingsModal({
       <div className="max-h-[68vh] overflow-y-auto px-6 py-5">
         {tab === "domain" ? (
           <div className="space-y-5">
-            <div className="rounded-lg border border-line bg-[#08090c] p-3.5">
+            <div className="rounded-md border border-line bg-canvas p-3.5">
               <p className="text-[11px] font-medium text-muted">Default Subdomain URL</p>
               <a
                 href={defaultSubdomainUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="mt-1 inline-flex items-center gap-1 font-mono text-[12px] text-accent hover:underline"
+                className="mt-1 inline-flex items-center gap-1 font-mono text-[12px] text-fg hover:underline"
               >
                 {defaultSubdomainUrl}
                 <ArrowUpRight className="h-3 w-3" />

@@ -336,13 +336,28 @@ export default function AddProjectModal({
                 repositories for one-click imports and automatic private cloning.
               </p>
 
-              <a
-                href={api.getGitHubConnectUrl()}
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  void api
+                    .getGitHubConnectUrl()
+                    .then(({ url }) => {
+                      window.location.assign(url);
+                    })
+                    .catch((err) => {
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : "Could not start GitHub OAuth flow.",
+                      );
+                    });
+                }}
                 className="btn-primary mt-5 h-9 px-4 text-[12px]"
               >
                 <Github className="h-3.5 w-3.5" />
                 Connect GitHub Account
-              </a>
+              </button>
 
               {ghStatus && ghStatus.oauthConfigured === false ? (
                 <p className="mt-3 max-w-sm rounded border border-warn/25 bg-warn/[0.06] px-3 py-1.5 text-[10.5px] text-warn">

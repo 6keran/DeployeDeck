@@ -1,12 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
-import { Loader2 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
 import type { AuthUser, Deployment, Project, ServerStats, ViewId } from "@/lib/types";
+import { useAuth } from "./auth-provider";
 import Header from "./header";
+import LoginScreen from "./login-screen";
 import Sidebar from "./sidebar";
 import LogViewerModal from "./log-viewer-modal";
 import { SocketProvider, useSocket } from "./socket-provider";
@@ -179,68 +179,10 @@ function PortalShell({
 }
 
 export default function PortalApp({ initialView = "dashboard" }: { initialView?: ViewId }) {
-  const router = useRouter();
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [checking, setChecking] = useState(true);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const { token, user, logout, clearSession } = useAuth();
 
-  const redirectToLogin = useCallback(() => {
-    setUser(null);
-    router.replace("/login");
-  }, [router]);
-
-  const checkSession = useCallback(() => {
-    setChecking(true);
-    setAuthError(null);
-    api
-      .getMe()
-      .then((res) => {
-        setUser(res.user);
-        setChecking(false);
-      })
-      .catch((error) => {
-        if (error instanceof ApiError && error.status === 401) {
-          setUser(null);
-          router.replace("/login");
-          return;
-        }
-        setAuthError(
-          error instanceof Error ? error.message : "Could not reach DeployDeck backend API.",
-        );
-        setChecking(false);
-      });
-  }, [router]);
-
-  useEffect(() => {
-    checkSession();
-  }, [checkSession]);
-
-  const handleLogout = useCallback(async () => {
-    await api.logout().catch(() => undefined);
-    setUser(null);
-    router.replace("/login");
-  }, [router]);
-
-  if (authError) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas px-4 text-fg">
-        <div className="w-full max-w-md space-y-3 rounded-xl border border-line bg-panel p-6">
-          <p className="text-[14px] font-medium text-danger">Backend unavailable</p>
-          <p className="text-[12px] leading-5 text-muted">{authError}</p>
-          <button type="button" onClick={checkSession} className="btn-primary h-8 px-3 text-[12px]">
-            Retry connection
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (checking || !user) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas text-muted">
-        <Loader2 className="h-5 w-5 animate-spin text-accent" />
-      </div>
-    );
+  if (!token || !user) {
+    return <LoginScreen />;
   }
 
   return (
@@ -249,8 +191,8 @@ export default function PortalApp({ initialView = "dashboard" }: { initialView?:
         <PortalShell
           user={user}
           initialView={initialView}
-          onLogout={() => void handleLogout()}
-          onAuthExpired={redirectToLogin}
+          onLogout={() => void logout()}
+          onAuthExpired={clearSession}
         />
       </ToastProvider>
     </SocketProvider>

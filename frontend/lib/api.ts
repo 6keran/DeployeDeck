@@ -99,11 +99,29 @@ function networkError(base: string, error: unknown): ApiError {
   );
 }
 
+let memoryAuthToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setApiAuthToken(token: string | null): void {
+  memoryAuthToken = token;
+}
+
+export function getApiAuthToken(): string | null {
+  return memoryAuthToken;
+}
+
+export function setApiUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const base = getApiBase();
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
+  }
+  if (memoryAuthToken && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${memoryAuthToken}`);
   }
 
   let response: Response;
@@ -111,7 +129,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     response = await fetch(`${base}${path}`, {
       ...init,
       headers,
-      credentials: "include",
+      credentials: "omit",
       cache: "no-store",
     });
   } catch (error) {
@@ -130,6 +148,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   if (!response.ok) {
+    if (response.status === 401 && path !== "/api/auth/login") {
+      memoryAuthToken = null;
+      unauthorizedHandler?.();
+    }
+
     const message =
       payload &&
       typeof payload === "object" &&
@@ -153,13 +176,17 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  login: (input: { username: string; password: string }) =>
-    request<{ user: AuthUser }>("/api/auth/login", {
+  login: (input: { id: string; password: string }) =>
+    request<{ token: string; expiresIn: number; user: AuthUser }>("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify(input),
+      body: JSON.stringify({ id: input.id, username: input.id, password: input.password }),
     }),
 
-  logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  logout: (tokenOverride?: string) =>
+    request<{ ok: boolean }>("/api/auth/logout", {
+      method: "POST",
+      headers: tokenOverride ? { Authorization: `Bearer ${tokenOverride}` } : undefined,
+    }),
 
   getMe: () => request<{ user: AuthUser }>("/api/auth/me"),
 
@@ -169,7 +196,7 @@ export const api = {
 
   disconnectGitHub: () => request<{ ok: boolean }>("/api/github/disconnect", { method: "POST" }),
 
-  getGitHubConnectUrl: () => `${getApiBase()}/api/github/connect`,
+  getGitHubConnectUrl: () => request<{ url: string }>("/api/github/connect-url"),
 
   getStats: () => request<ServerStats>("/api/stats"),
 

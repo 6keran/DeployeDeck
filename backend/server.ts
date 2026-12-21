@@ -272,17 +272,22 @@ app.use(
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
 
-// Authentication helpers (scrypt + HS256 JWT in HTTP-only cookie)
+// Authentication helpers (env-backed strict ID/password + short-lived HS256 Bearer JWT)
 
-const AUTH_COOKIE_NAME = "deploydeck_session";
-const AUTH_COOKIE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
-const AUTH_SECRET_FILE = path.join(DATA_DIR, "auth-secret.txt");
-const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || "admin").trim();
-const ADMIN_PASSWORD_ENV = (process.env.ADMIN_PASSWORD || "").trim();
-const DEV_FALLBACK_PASSWORD = "admin";
-const HAS_EXPLICIT_ENV_ADMIN = Boolean(
-  process.env.ADMIN_USERNAME?.trim() || process.env.ADMIN_PASSWORD?.trim(),
+const AUTH_TOKEN_TTL_SECONDS = Math.max(
+  60,
+  Number.parseInt(process.env.AUTH_TOKEN_TTL_SECONDS || "3600", 10) || 3600,
 );
+const AUTH_SECRET_FILE = path.join(DATA_DIR, "auth-secret.txt");
+const ADMIN_ID = (process.env.ADMIN_ID || process.env.ADMIN_USERNAME || "").trim();
+const ADMIN_PASSWORD_ENV = (process.env.ADMIN_PASSWORD || "").trim();
+const AUTH_CONFIGURED = Boolean(ADMIN_ID && ADMIN_PASSWORD_ENV);
+
+if (!AUTH_CONFIGURED) {
+  console.warn(
+    "[auth] ADMIN_ID and/or ADMIN_PASSWORD are not set in .env — all login attempts will be rejected until configured.",
+  );
+}
 
 function loadOrCreateJwtSecret(): string {
   const envSecret = (process.env.JWT_SECRET || "").trim();
@@ -306,12 +311,6 @@ interface AuthUser {
   username: string;
   role: string;
   createdAt: string;
-}
-
-function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
-  return `scrypt:${salt}:${derived}`;
 }
 
 function timingSafeTextEqual(a: string, b: string): boolean {
@@ -339,20 +338,22 @@ function verifyPassword(password: string, stored: string): boolean {
   return timingSafeTextEqual(password, stored);
 }
 
-function authenticateEnvAdmin(username: string, password: string): AuthUser | null {
-  if (!HAS_EXPLICIT_ENV_ADMIN && userCount() > 0) {
+function authenticateEnvAdmin(idInput: string, password: string): AuthUser | null {
+  if (!AUTH_CONFIGURED) {
     return null;
   }
-  const expectedPassword = ADMIN_PASSWORD_ENV || DEV_FALLBACK_PASSWORD;
+  const normalizedInput = idInput.trim();
   if (
-    username.trim().toLowerCase() !== ADMIN_USERNAME.toLowerCase() ||
-    !verifyPassword(password, expectedPassword)
+    !normalizedInput ||
+    !password ||
+    !timingSafeTextEqual(normalizedInput, ADMIN_ID) ||
+    !verifyPassword(password, ADMIN_PASSWORD_ENV)
   ) {
     return null;
   }
   return {
     id: 0,
-    username: ADMIN_USERNAME,
+    username: ADMIN_ID,
     role: "admin",
     createdAt: new Date(0).toISOString(),
   };
@@ -379,7 +380,7 @@ function signJwt(payload: { sub: number; username: string; role: string }): stri
     JSON.stringify({
       ...payload,
       iat: nowSec,
-      exp: nowSec + AUTH_COOKIE_MAX_AGE_SECONDS,
+      exp: nowSec + AUTH_TOKEN_TTL_SECONDS,
     }),
   );
   const sig = base64UrlEncode(
@@ -412,7 +413,7 @@ function verifyJwt(token: string): { sub: number; username: string; role: string
       parsed.sub === null ||
       !Number.isFinite(Number(parsed.sub)) ||
       !parsed.exp ||
-      parsed.exp < Math.floor(Date.now() / 1000)
+      parsed.exp <= Math.floor(Date.now() / 1000)
     ) {
       return null;
     }
@@ -426,95 +427,32 @@ function verifyJwt(token: string): { sub: number; username: string; role: string
   }
 }
 
-function parseCookies(cookieHeader: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!cookieHeader) return out;
-  for (const part of cookieHeader.split(";")) {
-    const idx = part.indexOf("=");
-    if (idx <= 0) continue;
-    const name = part.slice(0, idx).trim();
-    const val = part.slice(idx + 1).trim();
-    if (name) {
-      try {
-        out[name] = decodeURIComponent(val);
-      } catch {
-        out[name] = val;
-      }
-    }
-  }
-  return out;
-}
-
-function getAuthenticatedUserFromHeaders(
-  cookieHeader: string | undefined,
+function getAuthenticatedUserFromAuthHeader(
   authHeader: string | undefined,
 ): AuthUser | null {
-  let token = "";
-  if (authHeader && authHeader.toLowerCase().startsWith("bearer ")) {
-    token = authHeader.slice(7).trim();
+  if (!AUTH_CONFIGURED || !authHeader || !authHeader.toLowerCase().startsWith("bearer ")) {
+    return null;
   }
-  if (!token) {
-    token = parseCookies(cookieHeader)[AUTH_COOKIE_NAME] || "";
-  }
+  const token = authHeader.slice(7).trim();
   if (!token) return null;
   const claims = verifyJwt(token);
   if (!claims) return null;
-  if (claims.sub === 0) {
-    if (
-      (HAS_EXPLICIT_ENV_ADMIN || userCount() === 0) &&
-      claims.username.toLowerCase() === ADMIN_USERNAME.toLowerCase()
-    ) {
-      return {
-        id: 0,
-        username: ADMIN_USERNAME,
-        role: claims.role || "admin",
-        createdAt: new Date(0).toISOString(),
-      };
-    }
+  if (claims.sub !== 0 || !timingSafeTextEqual(claims.username, ADMIN_ID)) {
     return null;
   }
-  const user = db
-    .prepare("SELECT id, username, role, created_at AS createdAt FROM users WHERE id = ?")
-    .get(claims.sub) as AuthUser | undefined;
-  return user ?? null;
-}
-
-function setSessionCookie(res: Response, token: string): void {
-  const isSecure = process.env.COOKIE_SECURE === "true";
-  const parts = [
-    `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}`,
-    "Path=/",
-    `Max-Age=${AUTH_COOKIE_MAX_AGE_SECONDS}`,
-    "HttpOnly",
-    "SameSite=Lax",
-  ];
-  if (isSecure) parts.push("Secure");
-  res.setHeader("Set-Cookie", parts.join("; "));
-}
-
-function clearSessionCookie(res: Response): void {
-  const isSecure = process.env.COOKIE_SECURE === "true";
-  const parts = [
-    `${AUTH_COOKIE_NAME}=`,
-    "Path=/",
-    "Max-Age=0",
-    "HttpOnly",
-    "SameSite=Lax",
-  ];
-  if (isSecure) parts.push("Secure");
-  res.setHeader("Set-Cookie", parts.join("; "));
-}
-
-function userCount(): number {
-  const row = db.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number };
-  return Number(row.count) || 0;
+  return {
+    id: 0,
+    username: ADMIN_ID,
+    role: claims.role || "admin",
+    createdAt: new Date(0).toISOString(),
+  };
 }
 
 app.use("/api", (req: Request & { authUser?: AuthUser }, res, next) => {
   if (
     req.method === "OPTIONS" ||
     req.path === "/health" ||
-    req.path.startsWith("/auth/") ||
+    (req.method === "POST" && req.path === "/auth/login") ||
     req.path === "/github/callback" ||
     req.path.startsWith("/webhooks/") ||
     req.path === "/analytics/collect"
@@ -523,11 +461,10 @@ app.use("/api", (req: Request & { authUser?: AuthUser }, res, next) => {
     return;
   }
 
-  const user = getAuthenticatedUserFromHeaders(req.headers.cookie, req.get("authorization"));
+  const user = getAuthenticatedUserFromAuthHeader(req.get("authorization"));
   if (!user) {
     res.status(401).json({
-      error: "Authentication required.",
-      initialized: userCount() > 0,
+      error: "Unauthorized. Valid Bearer token required.",
     });
     return;
   }
@@ -3227,100 +3164,62 @@ app.get("/api/health", (_req, res) => {
 
 // Routes: authentication
 
-app.get("/api/auth/status", (req, res) => {
-  const initialized = HAS_EXPLICIT_ENV_ADMIN || userCount() > 0;
-  const user = getAuthenticatedUserFromHeaders(req.headers.cookie, req.get("authorization"));
-  res.json({ initialized, user });
+app.get("/api/auth/status", (req: Request & { authUser?: AuthUser }, res) => {
+  res.json({ initialized: AUTH_CONFIGURED, user: req.authUser ?? null });
 });
 
 app.post(
   "/api/auth/setup",
-  asyncHandler(async (req, res) => {
-    if (userCount() > 0) {
-      throw new HttpError(409, "Initial admin account has already been created.");
-    }
-    const body = req.body as Record<string, unknown>;
-    const username = String(body.username ?? "").trim();
-    const password = String(body.password ?? "");
-
-    if (username.length < 2 || username.length > 40 || !isValidHostnameChar(username)) {
-      throw new HttpError(
-        400,
-        "Username must be 2–40 characters using letters, numbers, dots, underscores, or hyphens.",
-      );
-    }
-    if (password.length < 6) {
-      throw new HttpError(400, "Password must be at least 6 characters.");
-    }
-
-    const passwordHash = hashPassword(password);
-    const createdAt = nowIso();
-    const result = db
-      .prepare("INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, 'admin', ?)")
-      .run(username, passwordHash, createdAt);
-
-    const user = db
-      .prepare("SELECT id, username, role, created_at AS createdAt FROM users WHERE id = ?")
-      .get(Number(result.lastInsertRowid)) as AuthUser;
-
-    const token = signJwt({ sub: user.id, username: user.username, role: user.role });
-    setSessionCookie(res, token);
-    res.status(201).json({ user });
+  asyncHandler(async () => {
+    throw new HttpError(
+      403,
+      "Admin credentials are configured strictly via ADMIN_ID and ADMIN_PASSWORD in backend .env.",
+    );
   }),
 );
 
 app.post(
   "/api/auth/login",
   asyncHandler(async (req, res) => {
+    if (!AUTH_CONFIGURED) {
+      throw new HttpError(
+        503,
+        "Authentication is not configured. Set ADMIN_ID and ADMIN_PASSWORD in backend .env.",
+      );
+    }
+
     const body = req.body as Record<string, unknown>;
-    const username = String(body.username ?? "").trim();
+    const submittedId = String(body.id ?? body.username ?? "").trim();
     const password = String(body.password ?? "");
 
-    if (!username || !password) {
-      throw new HttpError(400, "Enter both username and password.");
+    if (!submittedId || !password) {
+      throw new HttpError(400, "Enter both ID and password.");
     }
 
-    let user: AuthUser | null = authenticateEnvAdmin(username, password);
-
-    if (!user && userCount() > 0) {
-      const row = db
-        .prepare(
-          "SELECT id, username, password_hash AS passwordHash, role, created_at AS createdAt FROM users WHERE username = ? COLLATE NOCASE",
-        )
-        .get(username) as (AuthUser & { passwordHash: string }) | undefined;
-
-      if (row && verifyPassword(password, row.passwordHash)) {
-        user = {
-          id: row.id,
-          username: row.username,
-          role: row.role,
-          createdAt: row.createdAt,
-        };
-      }
-    }
-
+    const user = authenticateEnvAdmin(submittedId, password);
     if (!user) {
-      throw new HttpError(401, "Invalid username or password.");
+      throw new HttpError(401, "Invalid ID or password.");
     }
 
     const token = signJwt({ sub: user.id, username: user.username, role: user.role });
-    setSessionCookie(res, token);
-    res.json({ user });
+    res.json({
+      token,
+      expiresIn: AUTH_TOKEN_TTL_SECONDS,
+      user,
+    });
   }),
 );
 
 app.post("/api/auth/logout", (_req, res) => {
-  clearSessionCookie(res);
   res.json({ ok: true });
 });
 
-app.get("/api/auth/me", (req, res) => {
-  const user = getAuthenticatedUserFromHeaders(req.headers.cookie, req.get("authorization"));
-  if (!user) {
+app.get("/api/auth/me", (req: Request & { authUser?: AuthUser }, res) => {
+  if (!req.authUser) {
     res.status(401).json({ error: "Not authenticated." });
     return;
   }
-  res.json({ user });
+  res.json({ user: req.authUser });
 });
 
 // Routes: GitHub OAuth & repository listing
@@ -3337,7 +3236,6 @@ interface GitHubConnectionRow {
   updatedAt: string;
 }
 
-const GITHUB_OAUTH_STATE_COOKIE = "deploydeck_gh_state";
 const githubOAuthStates = new Map<
   string,
   { userId: number; redirectOrigin: string; expiresAt: number }
@@ -3388,7 +3286,7 @@ function resolveGitHubFrontendRedirectOrigin(req: Request): string {
   return "";
 }
 
-app.get("/api/github/connect", (req: Request & { authUser?: AuthUser }, res) => {
+function createGitHubOAuthAuthorizeUrl(req: Request & { authUser?: AuthUser }): string {
   if (!GITHUB_CLIENT_ID || !GITHUB_CLIENT_SECRET) {
     throw new HttpError(
       400,
@@ -3406,24 +3304,21 @@ app.get("/api/github/connect", (req: Request & { authUser?: AuthUser }, res) => 
     expiresAt: Date.now() + 10 * 60_000,
   });
 
-  const isSecure = process.env.COOKIE_SECURE === "true";
-  const cookieParts = [
-    `${GITHUB_OAUTH_STATE_COOKIE}=${encodeURIComponent(state)}`,
-    "Path=/",
-    "Max-Age=600",
-    "HttpOnly",
-    "SameSite=Lax",
-  ];
-  if (isSecure) cookieParts.push("Secure");
-  res.setHeader("Set-Cookie", cookieParts.join("; "));
-
   const authUrl = new URL("https://github.com/login/oauth/authorize");
   authUrl.searchParams.set("client_id", GITHUB_CLIENT_ID);
   authUrl.searchParams.set("redirect_uri", GITHUB_CALLBACK_URL);
   authUrl.searchParams.set("scope", "repo,read:user");
   authUrl.searchParams.set("state", state);
 
-  res.redirect(authUrl.toString());
+  return authUrl.toString();
+}
+
+app.get("/api/github/connect-url", (req: Request & { authUser?: AuthUser }, res) => {
+  res.json({ url: createGitHubOAuthAuthorizeUrl(req) });
+});
+
+app.get("/api/github/connect", (req: Request & { authUser?: AuthUser }, res) => {
+  res.redirect(createGitHubOAuthAuthorizeUrl(req));
 });
 
 app.get(
@@ -3437,13 +3332,6 @@ app.get(
     const stateEntry = state ? githubOAuthStates.get(state) : undefined;
     if (state) githubOAuthStates.delete(state);
 
-    const cookieState = parseCookies(req.headers.cookie)[GITHUB_OAUTH_STATE_COOKIE] || "";
-    const isSecure = process.env.COOKIE_SECURE === "true";
-    res.setHeader(
-      "Set-Cookie",
-      `${GITHUB_OAUTH_STATE_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${isSecure ? "; Secure" : ""}`,
-    );
-
     const redirectPrefix = stateEntry?.redirectOrigin || "";
     const redirectWith = (query: string) => {
       res.redirect(`${redirectPrefix}/projects?${query}`);
@@ -3454,7 +3342,7 @@ app.get(
       return;
     }
 
-    if (!code || !state || !stateEntry || (cookieState && cookieState !== state)) {
+    if (!code || !state || !stateEntry) {
       redirectWith("github_error=invalid_oauth_state");
       return;
     }
@@ -5514,12 +5402,14 @@ app.use((error: unknown, req: Request, res: Response, _next: NextFunction) => {
 });
 
 io.use((socket, next) => {
-  const user = getAuthenticatedUserFromHeaders(
-    socket.handshake.headers.cookie,
-    typeof socket.handshake.auth?.token === "string"
-      ? `Bearer ${socket.handshake.auth.token}`
-      : undefined,
-  );
+  const handshakeAuthToken =
+    typeof socket.handshake.auth?.token === "string" ? socket.handshake.auth.token.trim() : "";
+  const rawAuthHeader = handshakeAuthToken
+    ? handshakeAuthToken.toLowerCase().startsWith("bearer ")
+      ? handshakeAuthToken
+      : `Bearer ${handshakeAuthToken}`
+    : socket.handshake.headers.authorization;
+  const user = getAuthenticatedUserFromAuthHeader(rawAuthHeader);
   if (!user) {
     next(new Error("Authentication required."));
     return;
