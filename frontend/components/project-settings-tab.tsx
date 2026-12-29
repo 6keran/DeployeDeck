@@ -7,6 +7,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Github,
   Globe,
   KeyRound,
   Loader2,
@@ -62,6 +63,11 @@ export default function ProjectSettingsTab({
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [rotatingSecret, setRotatingSecret] = useState(false);
+  const [autoDeploy, setAutoDeploy] = useState(project.autoDeploy ?? true);
+  const [savingAutoDeploy, setSavingAutoDeploy] = useState(false);
+  const [githubConnected, setGithubConnected] = useState(false);
+  const [registeringWebhook, setRegisteringWebhook] = useState(false);
+  const [portalBaseDomain, setPortalBaseDomain] = useState<string | null>(null);
 
   // Custom domains
   const [domains, setDomains] = useState<ProjectDomain[]>([]);
@@ -94,6 +100,7 @@ export default function ProjectSettingsTab({
     setHealthCheckPath(project.healthCheckPath || "/");
     setHealthCheckTimeout(String(project.healthCheckTimeout || 30));
     setCustomDockerfile(project.customDockerfile || "");
+    setAutoDeploy(project.autoDeploy ?? true);
   }, [project]);
 
   const loadDomains = useCallback(async () => {
@@ -110,6 +117,16 @@ export default function ProjectSettingsTab({
 
   useEffect(() => {
     void loadDomains();
+    api
+      .getGitHubStatus()
+      .then((gh) => setGithubConnected(Boolean(gh.connected)))
+      .catch(() => undefined);
+    api
+      .getSettings()
+      .then((s) => {
+        if (s.config.baseDomain) setPortalBaseDomain(s.config.baseDomain);
+      })
+      .catch(() => undefined);
   }, [loadDomains]);
 
   const saveSettings = async (event: FormEvent) => {
@@ -276,7 +293,56 @@ export default function ProjectSettingsTab({
     }
   };
 
-  const webhookUrl = `${getApiBase()}/api/webhooks/github`;
+  const toggleAutoDeploy = async () => {
+    if (savingAutoDeploy) return;
+    const next = !autoDeploy;
+    setSavingAutoDeploy(true);
+    try {
+      const updated = await api.updateProject(project.id, { autoDeploy: next });
+      setAutoDeploy(updated.autoDeploy);
+      onUpdated(updated);
+      pushToast({
+        type: "success",
+        title: next ? "Auto-Deploy enabled" : "Auto-Deploy disabled",
+        message: next
+          ? `Pushes to ${updated.branch} will automatically deploy.`
+          : "GitHub push webhooks will be ignored until re-enabled.",
+      });
+    } catch (err) {
+      pushToast({
+        type: "error",
+        title: "Could not update Auto-Deploy",
+        message: err instanceof Error ? err.message : "Unexpected error.",
+      });
+    } finally {
+      setSavingAutoDeploy(false);
+    }
+  };
+
+  const registerGitHubWebhook = async () => {
+    if (registeringWebhook) return;
+    setRegisteringWebhook(true);
+    try {
+      const res = await api.registerProjectWebhook(project.id, { webhookUrl });
+      pushToast({
+        type: "success",
+        title: res.updated ? "GitHub webhook updated" : "GitHub webhook connected",
+        message: `Registered ${res.webhookUrl} on GitHub.`,
+      });
+    } catch (err) {
+      pushToast({
+        type: "error",
+        title: "Could not register webhook",
+        message: err instanceof Error ? err.message : "Unexpected error.",
+      });
+    } finally {
+      setRegisteringWebhook(false);
+    }
+  };
+
+  const webhookUrl = portalBaseDomain
+    ? `https://${portalBaseDomain}/api/webhooks/github/${project.id}`
+    : `${getApiBase()}/api/webhooks/github/${project.id}`;
   const activeHostPort = project.currentHostPort || project.hostPort || 8001;
 
   const nginxConfig = proxyDomain
@@ -487,6 +553,34 @@ export default function ProjectSettingsTab({
         </div>
 
         <div className="space-y-3.5 p-4">
+          <div className="flex items-center justify-between gap-4 rounded-md border border-line bg-[#0a0b0d] px-3.5 py-2.5">
+            <div>
+              <p className="text-[12px] font-medium text-fg">Auto-Deploy on Push</p>
+              <p className="text-[10.5px] text-dim">
+                Automatically deploy when commits are pushed to{" "}
+                <code className="font-mono text-muted">{project.branch}</code>.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoDeploy}
+              disabled={savingAutoDeploy}
+              onClick={() => void toggleAutoDeploy()}
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 disabled:opacity-50 ${
+                autoDeploy
+                  ? "border-accent/40 bg-accent/25"
+                  : "border-line-strong bg-raised"
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150 ${
+                  autoDeploy ? "translate-x-4 bg-accent" : "translate-x-0.5 bg-dim"
+                }`}
+              />
+            </button>
+          </div>
+
           <div>
             <p className="field-label">Payload URL</p>
             <div className="flex items-center gap-2 rounded-md border border-line bg-[#0a0b0d] pl-3 pr-1">
@@ -554,6 +648,27 @@ export default function ProjectSettingsTab({
               In GitHub Repository → Settings → Webhooks, choose <code className="font-mono text-muted">application/json</code>, paste the secret above, and subscribe to <code className="font-mono text-muted">push</code> events.
             </p>
           </div>
+
+          {githubConnected ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
+              <p className="text-[11px] text-dim">
+                Create or update this repository webhook automatically using GitHub OAuth.
+              </p>
+              <button
+                type="button"
+                onClick={() => void registerGitHubWebhook()}
+                disabled={registeringWebhook}
+                className="btn-secondary h-8 px-3 text-[11.5px]"
+              >
+                {registeringWebhook ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Github className="h-3.5 w-3.5" />
+                )}
+                {registeringWebhook ? "Connecting…" : "Auto-Connect to GitHub"}
+              </button>
+            </div>
+          ) : null}
         </div>
       </section>
 

@@ -47,6 +47,7 @@ export interface Project {
   dockerfilePath: string;
   restartPolicy: string;
   useBuildCache: boolean;
+  autoDeploy: boolean;
   webhookSecret: string | null;
   framework: string | null;
   detectedFramework: string | null;
@@ -187,6 +188,7 @@ export interface UpdateProjectPayload {
   dockerImage?: string;
   restartPolicy?: string;
   useBuildCache?: boolean;
+  autoDeploy?: boolean;
   healthCheckPath?: string;
   healthCheckTimeout?: number;
   customDockerfile?: string | null;

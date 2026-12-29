@@ -226,6 +226,7 @@ ensureColumn("projects", "custom_dockerfile", "TEXT");
 ensureColumn("projects", "slug", "TEXT");
 ensureColumn("projects", "public_url", "TEXT");
 ensureColumn("projects", "custom_domain", "TEXT");
+ensureColumn("projects", "auto_deploy", "INTEGER NOT NULL DEFAULT 1");
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_slug ON projects(slug);");
 db.exec(
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_custom_domain ON projects(custom_domain COLLATE NOCASE) WHERE custom_domain IS NOT NULL AND custom_domain != '';",
@@ -236,7 +237,7 @@ const missingSecretProjects = db
   .all() as Array<{ id: number }>;
 for (const row of missingSecretProjects) {
   db.prepare("UPDATE projects SET webhook_secret = ? WHERE id = ?").run(
-    crypto.randomBytes(24).toString("hex"),
+    crypto.randomBytes(16).toString("hex"),
     row.id,
   );
 }
@@ -490,6 +491,7 @@ interface ProjectRecord {
   dockerfilePath: string;
   restartPolicy: string;
   useBuildCache: boolean;
+  autoDeploy: boolean;
   webhookSecret: string | null;
   framework: string | null;
   detectedFramework: string | null;
@@ -610,6 +612,7 @@ interface CreateProjectInput {
   dockerfilePath: string;
   restartPolicy: string;
   useBuildCache: boolean;
+  autoDeploy: boolean;
   webhookSecret: string;
   healthCheckPath: string;
   healthCheckTimeout: number;
@@ -922,6 +925,7 @@ const PROJECT_SELECT = `
     p.dockerfile_path AS dockerfilePath,
     p.restart_policy AS restartPolicy,
     p.use_build_cache AS useBuildCacheRaw,
+    p.auto_deploy AS autoDeployRaw,
     p.webhook_secret AS webhookSecret,
     p.framework,
     p.detected_framework AS detectedFramework,
@@ -944,12 +948,13 @@ const PROJECT_SELECT = `
   LEFT JOIN deployments d ON d.id = p.current_deployment_id
 `;
 
-interface RawProjectRow extends Omit<ProjectRecord, "useBuildCache"> {
+interface RawProjectRow extends Omit<ProjectRecord, "useBuildCache" | "autoDeploy"> {
   useBuildCacheRaw?: number | boolean | null;
+  autoDeployRaw?: number | boolean | null;
 }
 
 function hydrateProjectRow(row: RawProjectRow): ProjectRecord {
-  const { useBuildCacheRaw, ...rest } = row;
+  const { useBuildCacheRaw, autoDeployRaw, ...rest } = row;
   return {
     ...rest,
     rootDir: rest.rootDir || ".",
@@ -983,6 +988,7 @@ function hydrateProjectRow(row: RawProjectRow): ProjectRecord {
             )
           : null),
     useBuildCache: useBuildCacheRaw === undefined || useBuildCacheRaw === null ? true : Boolean(useBuildCacheRaw),
+    autoDeploy: autoDeployRaw === undefined || autoDeployRaw === null ? true : Boolean(autoDeployRaw),
   };
 }
 
@@ -3307,7 +3313,7 @@ function createGitHubOAuthAuthorizeUrl(req: Request & { authUser?: AuthUser }): 
   const authUrl = new URL("https://github.com/login/oauth/authorize");
   authUrl.searchParams.set("client_id", GITHUB_CLIENT_ID);
   authUrl.searchParams.set("redirect_uri", GITHUB_CALLBACK_URL);
-  authUrl.searchParams.set("scope", "repo,read:user");
+  authUrl.searchParams.set("scope", "repo,admin:repo_hook,read:user");
   authUrl.searchParams.set("state", state);
 
   return authUrl.toString();
@@ -3570,10 +3576,11 @@ app.post(
     );
     const restartPolicy = normalizeRestartPolicy(body.restartPolicy);
     const useBuildCache = body.useBuildCache === undefined ? true : Boolean(body.useBuildCache);
+    const autoDeploy = body.autoDeploy === undefined ? true : Boolean(body.autoDeploy);
     const healthCheckPath = normalizeHealthCheckPath(body.healthCheckPath);
     const healthCheckTimeout = normalizeHealthCheckTimeout(body.healthCheckTimeout);
     const customDockerfile = normalizeCustomDockerfile(body.customDockerfile);
-    const webhookSecret = crypto.randomBytes(24).toString("hex");
+    const webhookSecret = crypto.randomBytes(16).toString("hex");
 
     const envVars =
       body.envVars !== undefined ? validateAndNormalizeEnvVars(body.envVars) : [];
@@ -3608,6 +3615,7 @@ app.post(
       dockerfilePath,
       restartPolicy,
       useBuildCache,
+      autoDeploy,
       webhookSecret,
       healthCheckPath,
       healthCheckTimeout,
@@ -3620,8 +3628,8 @@ app.post(
     const result = db
       .prepare(
         `INSERT INTO projects
-          (name, repo_url, branch, test_command, docker_image, container_port, host_port, root_dir, dockerfile_path, restart_policy, use_build_cache, webhook_secret, health_check_path, health_check_timeout, custom_dockerfile, slug, public_url, custom_domain, image_base, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (name, repo_url, branch, test_command, docker_image, container_port, host_port, root_dir, dockerfile_path, restart_policy, use_build_cache, auto_deploy, webhook_secret, health_check_path, health_check_timeout, custom_dockerfile, slug, public_url, custom_domain, image_base, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
@@ -3635,6 +3643,7 @@ app.post(
         input.dockerfilePath,
         input.restartPolicy,
         input.useBuildCache ? 1 : 0,
+        input.autoDeploy ? 1 : 0,
         input.webhookSecret,
         input.healthCheckPath,
         input.healthCheckTimeout,
@@ -3719,6 +3728,10 @@ app.patch(
       body.useBuildCache !== undefined
         ? Boolean(body.useBuildCache)
         : current.useBuildCache;
+    const autoDeploy =
+      body.autoDeploy !== undefined
+        ? Boolean(body.autoDeploy)
+        : current.autoDeploy;
     const healthCheckPath =
       body.healthCheckPath !== undefined
         ? normalizeHealthCheckPath(body.healthCheckPath)
@@ -3751,7 +3764,7 @@ app.patch(
       `UPDATE projects
        SET name = ?, branch = ?, root_dir = ?, dockerfile_path = ?,
            container_port = ?, host_port = ?, test_command = ?, docker_image = ?,
-           restart_policy = ?, use_build_cache = ?, health_check_path = ?, health_check_timeout = ?, custom_dockerfile = ?,
+           restart_policy = ?, use_build_cache = ?, auto_deploy = ?, health_check_path = ?, health_check_timeout = ?, custom_dockerfile = ?,
            slug = ?, public_url = ?, custom_domain = ?
        WHERE id = ?`,
     ).run(
@@ -3765,6 +3778,7 @@ app.patch(
       dockerImage,
       restartPolicy,
       useBuildCache ? 1 : 0,
+      autoDeploy ? 1 : 0,
       healthCheckPath,
       healthCheckTimeout,
       customDockerfile,
@@ -3817,10 +3831,134 @@ app.post(
   asyncHandler(async (req, res) => {
     const id = parseId(req.params.id, "project id");
     getProjectOrThrow(id);
-    const nextSecret = crypto.randomBytes(24).toString("hex");
+    const nextSecret = crypto.randomBytes(16).toString("hex");
     db.prepare("UPDATE projects SET webhook_secret = ? WHERE id = ?").run(nextSecret, id);
     const updated = getProject(id);
     res.json({ project: updated, webhookSecret: nextSecret });
+  }),
+);
+
+app.post(
+  "/api/projects/:id/webhook/register",
+  asyncHandler(async (req: Request & { authUser?: AuthUser }, res) => {
+    const id = parseId(req.params.id, "project id");
+    let project = getProjectOrThrow(id);
+
+    const parsedRepo = normalizeGitHubUrl(project.repoUrl);
+    if (!parsedRepo) {
+      throw new HttpError(400, "Project repository URL must be a GitHub URL.");
+    }
+
+    const conn = getGitHubConnection(req.authUser?.id);
+    if (!conn) {
+      throw new HttpError(
+        400,
+        "GitHub account is not connected. Authorize GitHub OAuth under New Project → GitHub Account first.",
+      );
+    }
+
+    let webhookSecret = project.webhookSecret;
+    if (!webhookSecret) {
+      webhookSecret = crypto.randomBytes(16).toString("hex");
+      db.prepare("UPDATE projects SET webhook_secret = ? WHERE id = ?").run(webhookSecret, id);
+      project = getProjectOrThrow(id);
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const customWebhookUrl =
+      typeof body.webhookUrl === "string" ? body.webhookUrl.trim() : "";
+
+    let webhookUrl = customWebhookUrl;
+    if (!webhookUrl) {
+      const baseDomain = await resolveBaseDomain();
+      if (CONFIGURED_BASE_DOMAIN) {
+        webhookUrl = `${ENABLE_HTTPS ? "https" : "http"}://${CONFIGURED_BASE_DOMAIN}/api/webhooks/github/${project.id}`;
+      } else {
+        const origin = resolveGitHubFrontendRedirectOrigin(req);
+        if (origin && !origin.includes("127.0.0.1") && !origin.includes("localhost")) {
+          webhookUrl = `${origin}/api/webhooks/github/${project.id}`;
+        } else {
+          webhookUrl = `${ENABLE_HTTPS ? "https" : "http"}://${baseDomain}/api/webhooks/github/${project.id}`;
+        }
+      }
+    }
+
+    if (!/^https?:\/\//i.test(webhookUrl)) {
+      throw new HttpError(400, "Webhook URL must start with http:// or https://.");
+    }
+
+    const apiHeaders = {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${conn.accessToken}`,
+      "User-Agent": "DeployeDeck",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "Content-Type": "application/json",
+    };
+
+    const hooksListRes = await fetch(
+      `https://api.github.com/repos/${parsedRepo.owner}/${parsedRepo.repo}/hooks?per_page=100`,
+      { headers: apiHeaders },
+    );
+
+    if (!hooksListRes.ok) {
+      const errText = await hooksListRes.text().catch(() => "");
+      if (hooksListRes.status === 401 || hooksListRes.status === 403 || hooksListRes.status === 404) {
+        throw new HttpError(
+          403,
+          `GitHub denied webhook access on ${parsedRepo.owner}/${parsedRepo.repo}. Ensure your connected GitHub account has repo admin permissions (${hooksListRes.status}).`,
+        );
+      }
+      throw new HttpError(
+        502,
+        `GitHub API error (${hooksListRes.status}): ${errText || "Failed to list repository webhooks."}`,
+      );
+    }
+
+    const existingHooks = (await hooksListRes.json()) as Array<{
+      id: number;
+      config?: { url?: string };
+    }>;
+    const matchedHook = existingHooks.find(
+      (hook) => hook.config?.url?.replace(/\/+$/, "") === webhookUrl.replace(/\/+$/, ""),
+    );
+
+    const hookPayload = {
+      name: "web",
+      active: true,
+      events: ["push"],
+      config: {
+        url: webhookUrl,
+        content_type: "json",
+        secret: webhookSecret,
+        insecure_ssl: "0",
+      },
+    };
+
+    const targetEndpoint = matchedHook
+      ? `https://api.github.com/repos/${parsedRepo.owner}/${parsedRepo.repo}/hooks/${matchedHook.id}`
+      : `https://api.github.com/repos/${parsedRepo.owner}/${parsedRepo.repo}/hooks`;
+
+    const saveRes = await fetch(targetEndpoint, {
+      method: matchedHook ? "PATCH" : "POST",
+      headers: apiHeaders,
+      body: JSON.stringify(hookPayload),
+    });
+
+    if (!saveRes.ok) {
+      const errBody = await saveRes.text().catch(() => "");
+      throw new HttpError(
+        saveRes.status === 403 || saveRes.status === 404 ? 403 : 502,
+        `Could not register webhook on GitHub (${saveRes.status}): ${errBody || "Unexpected GitHub error."}`,
+      );
+    }
+
+    const savedHook = (await saveRes.json()) as { id: number };
+    res.json({
+      ok: true,
+      hookId: savedHook.id,
+      webhookUrl,
+      updated: Boolean(matchedHook),
+    });
   }),
 );
 
@@ -5288,11 +5426,111 @@ app.use("/p/:slug", (req: Request & { rawBody?: Buffer }, res) => {
 
 // GitHub webhook
 
+function verifyHmacSha256Signature(rawBody: Buffer, signature: string, secret: string): boolean {
+  if (!signature || !secret) return false;
+  const digest = `sha256=${crypto.createHmac("sha256", secret).update(rawBody).digest("hex")}`;
+  const sigBuf = Buffer.from(signature);
+  const digBuf = Buffer.from(digest);
+  return sigBuf.length === digBuf.length && crypto.timingSafeEqual(sigBuf, digBuf);
+}
+
+function handleWebhookPushDeployment(project: ProjectRecord, payload: GitHubPushPayload, res: Response): void {
+  const branchRef = payload.ref || "";
+  if (payload.deleted || !branchRef.startsWith("refs/heads/")) {
+    res.status(202).json({ ok: true, ignored: true, reason: "Not a branch push." });
+    return;
+  }
+
+  if (!project.autoDeploy) {
+    res.status(202).json({
+      ok: true,
+      ignored: true,
+      reason: `Auto-deploy on push is disabled for ${project.name}.`,
+    });
+    return;
+  }
+
+  const branch = branchRef.slice("refs/heads/".length);
+  const trackedBranch = project.branch || "main";
+  if (branch !== trackedBranch) {
+    res.status(202).json({
+      ok: true,
+      ignored: true,
+      reason: `Push was to "${branch}", but the project tracks "${trackedBranch}".`,
+    });
+    return;
+  }
+
+  if (isProjectDeploying(project.id)) {
+    res.status(202).json({
+      ok: true,
+      ignored: true,
+      reason: `A deployment for ${project.name} is already running; skipping duplicate webhook trigger.`,
+    });
+    return;
+  }
+
+  try {
+    const deployment = triggerDeployment(project, {
+      trigger: "webhook",
+      commitSha: payload.head_commit?.id || null,
+      commitMessage: firstLine(payload.head_commit?.message),
+      branch,
+    });
+
+    res.status(202).json({
+      ok: true,
+      message: `Deployment #${deployment.id} queued for ${project.name}.`,
+      deployment,
+    });
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 409) {
+      res.status(202).json({ ok: true, ignored: true, reason: error.message });
+      return;
+    }
+    throw error;
+  }
+}
+
+app.post(
+  "/api/webhooks/github/:projectId",
+  asyncHandler(async (req, res) => {
+    const projectId = parseId(req.params.projectId, "project id");
+    let project = getProjectOrThrow(projectId);
+
+    if (!project.webhookSecret) {
+      const generated = crypto.randomBytes(16).toString("hex");
+      db.prepare("UPDATE projects SET webhook_secret = ? WHERE id = ?").run(generated, projectId);
+      project = getProjectOrThrow(projectId);
+    }
+
+    const signature = req.get("x-hub-signature-256") || "";
+    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody ?? Buffer.from("");
+
+    if (!verifyHmacSha256Signature(rawBody, signature, project.webhookSecret!)) {
+      throw new HttpError(401, "Invalid GitHub webhook signature.");
+    }
+
+    const event = (req.get("x-github-event") || "").toLowerCase();
+    if (event === "ping") {
+      res.status(200).json({ ok: true });
+      return;
+    }
+    if (event && event !== "push") {
+      res.status(202).json({ ok: true, ignored: true, reason: `Unsupported event: ${event}` });
+      return;
+    }
+
+    const payload = (req.body || {}) as GitHubPushPayload;
+    handleWebhookPushDeployment(project, payload, res);
+  }),
+);
+
 app.post(
   "/api/webhooks/github",
   asyncHandler(async (req, res) => {
-    const event = req.get("x-github-event");
-    const payload = req.body as GitHubPushPayload;
+    const event = (req.get("x-github-event") || "").toLowerCase();
+    const payload = (req.body || {}) as GitHubPushPayload;
     const parsedRepo = normalizeGitHubUrl(
       payload?.repository?.html_url || payload?.repository?.clone_url || "",
     );
@@ -5306,23 +5544,14 @@ app.post(
         (s): s is string => Boolean(s),
       );
 
-      const valid = candidates.some((secret) => {
-        const digest = `sha256=${crypto
-          .createHmac("sha256", secret)
-          .update(rawBody)
-          .digest("hex")}`;
-        const sigBuf = Buffer.from(signature);
-        const digBuf = Buffer.from(digest);
-        return sigBuf.length === digBuf.length && crypto.timingSafeEqual(sigBuf, digBuf);
-      });
-
+      const valid = candidates.some((secret) => verifyHmacSha256Signature(rawBody, signature, secret));
       if (!valid) {
         throw new HttpError(401, "Invalid GitHub webhook signature.");
       }
     }
 
     if (event === "ping") {
-      res.json({ ok: true, message: "pong" });
+      res.status(200).json({ ok: true, message: "pong" });
       return;
     }
     if (event && event !== "push") {
@@ -5330,56 +5559,19 @@ app.post(
       return;
     }
 
-    const branchRef = payload.ref || "";
-    if (payload.deleted || !branchRef.startsWith("refs/heads/")) {
-      res.status(202).json({ ok: true, ignored: true, reason: "Not a branch push." });
-      return;
-    }
-
-    const branch = branchRef.slice("refs/heads/".length);
-    const parsed = parsedRepo;
-
-    if (!parsed) {
+    if (!parsedRepo) {
       throw new HttpError(400, "Webhook payload does not include a valid GitHub repository URL.");
     }
 
-    const project = matchedProject ?? getProjectByRepoUrl(parsed.repoUrl);
+    const project = matchedProject ?? getProjectByRepoUrl(parsedRepo.repoUrl);
     if (!project) {
       throw new HttpError(
         404,
-        `No connected project matches ${parsed.owner}/${parsed.repo}. Add the repository in the portal first.`,
+        `No connected project matches ${parsedRepo.owner}/${parsedRepo.repo}. Add the repository in the portal first.`,
       );
     }
 
-    if (project.branch !== branch) {
-      res.status(202).json({
-        ok: true,
-        ignored: true,
-        reason: `Push was to "${branch}", but the project tracks "${project.branch}".`,
-      });
-      return;
-    }
-
-    try {
-      const deployment = triggerDeployment(project, {
-        trigger: "webhook",
-        commitSha: payload.head_commit?.id || null,
-        commitMessage: firstLine(payload.head_commit?.message),
-        branch,
-      });
-
-      res.status(202).json({
-        ok: true,
-        message: `Deployment #${deployment.id} queued for ${project.name}.`,
-        deployment,
-      });
-    } catch (error) {
-      if (error instanceof HttpError && error.status === 409) {
-        res.status(202).json({ ok: true, ignored: true, reason: error.message });
-        return;
-      }
-      throw error;
-    }
+    handleWebhookPushDeployment(project, payload, res);
   }),
 );
 

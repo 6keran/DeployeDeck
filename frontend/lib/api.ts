@@ -225,6 +225,15 @@ export const api = {
       method: "POST",
     }),
 
+  registerProjectWebhook: (id: number, input?: { webhookUrl?: string }) =>
+    request<{ ok: boolean; hookId: number; webhookUrl: string; updated: boolean }>(
+      `/api/projects/${id}/webhook/register`,
+      {
+        method: "POST",
+        body: JSON.stringify(input ?? {}),
+      },
+    ),
+
   deleteProject: (id: number) =>
     request<{ ok: boolean; message: string }>(`/api/projects/${id}`, {
       method: "DELETE",

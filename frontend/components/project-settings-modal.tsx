@@ -5,14 +5,21 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowUpRight,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  Github,
   Globe,
   KeyRound,
   Loader2,
+  RefreshCw,
   Save,
   Trash2,
+  Webhook,
   X,
 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, getApiBase } from "@/lib/api";
 import type { Project } from "@/lib/types";
 import EnvVarsEditor, {
   type EnvVarDraft,
@@ -23,7 +30,7 @@ import EnvVarsEditor, {
 import { Modal } from "./modal";
 import { useToast } from "./toast-provider";
 
-type SettingsModalTab = "domain" | "env" | "danger";
+type SettingsModalTab = "domain" | "webhooks" | "env" | "danger";
 
 export default function ProjectSettingsModal({
   project,
@@ -47,6 +54,17 @@ export default function ProjectSettingsModal({
   const [domainError, setDomainError] = useState<string | null>(null);
   const [portalBaseDomain, setPortalBaseDomain] = useState<string | null>(null);
 
+  // Webhooks state
+  const [autoDeploy, setAutoDeploy] = useState(true);
+  const [savingAutoDeploy, setSavingAutoDeploy] = useState(false);
+  const [showWebhookSecret, setShowWebhookSecret] = useState(false);
+  const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
+  const [copiedWebhookSecret, setCopiedWebhookSecret] = useState(false);
+  const [rotatingSecret, setRotatingSecret] = useState(false);
+  const [githubConnected, setGithubConnected] = useState(false);
+  const [registeringWebhook, setRegisteringWebhook] = useState(false);
+  const [webhookError, setWebhookError] = useState<string | null>(null);
+
   // Environment Variables state
   const [envRows, setEnvRows] = useState<EnvVarDraft[]>([]);
   const [envLoading, setEnvLoading] = useState(false);
@@ -61,6 +79,9 @@ export default function ProjectSettingsModal({
     if (!project) return;
     setTab("domain");
     setCustomDomain(project.customDomain || "");
+    setAutoDeploy(project.autoDeploy ?? true);
+    setShowWebhookSecret(false);
+    setWebhookError(null);
     setDomainError(null);
     setEnvError(null);
     setConfirmName("");
@@ -88,6 +109,13 @@ export default function ProjectSettingsModal({
       })
       .catch(() => undefined);
 
+    api
+      .getGitHubStatus()
+      .then((gh) => {
+        if (!cancelled) setGithubConnected(Boolean(gh.connected));
+      })
+      .catch(() => undefined);
+
     return () => {
       cancelled = true;
     };
@@ -100,6 +128,70 @@ export default function ProjectSettingsModal({
     : !project.customDomain && project.publicUrl
       ? project.publicUrl
       : `https://${project.slug}.sslip.io`;
+
+  const webhookUrl = portalBaseDomain
+    ? `https://${portalBaseDomain}/api/webhooks/github/${project.id}`
+    : `${getApiBase()}/api/webhooks/github/${project.id}`;
+
+  const toggleAutoDeploy = async () => {
+    if (savingAutoDeploy) return;
+    const next = !autoDeploy;
+    setSavingAutoDeploy(true);
+    setWebhookError(null);
+    try {
+      const updated = await api.updateProject(project.id, { autoDeploy: next });
+      setAutoDeploy(updated.autoDeploy);
+      onUpdated(updated);
+      pushToast({
+        type: "success",
+        title: next ? "Auto-Deploy enabled" : "Auto-Deploy paused",
+        message: next
+          ? `Pushes to ${updated.branch} will automatically trigger a deployment.`
+          : "GitHub push webhooks will be ignored until re-enabled.",
+      });
+    } catch (err) {
+      setWebhookError(err instanceof Error ? err.message : "Could not update auto-deploy setting.");
+    } finally {
+      setSavingAutoDeploy(false);
+    }
+  };
+
+  const rotateSecret = async () => {
+    if (rotatingSecret) return;
+    setRotatingSecret(true);
+    setWebhookError(null);
+    try {
+      const res = await api.rotateWebhookSecret(project.id);
+      if (res.project) onUpdated(res.project);
+      pushToast({
+        type: "success",
+        title: "Webhook secret rotated",
+        message: "Update the secret in your GitHub repository webhook settings.",
+      });
+    } catch (err) {
+      setWebhookError(err instanceof Error ? err.message : "Could not rotate secret.");
+    } finally {
+      setRotatingSecret(false);
+    }
+  };
+
+  const registerGitHubWebhook = async () => {
+    if (registeringWebhook) return;
+    setRegisteringWebhook(true);
+    setWebhookError(null);
+    try {
+      const res = await api.registerProjectWebhook(project.id, { webhookUrl });
+      pushToast({
+        type: "success",
+        title: res.updated ? "GitHub webhook updated" : "GitHub webhook connected",
+        message: `Push events to ${project.branch} now auto-deploy to ${project.name}.`,
+      });
+    } catch (err) {
+      setWebhookError(err instanceof Error ? err.message : "Could not register webhook on GitHub.");
+    } finally {
+      setRegisteringWebhook(false);
+    }
+  };
 
   const handleSaveDomain = async () => {
     if (savingDomain) return;
@@ -225,6 +317,20 @@ export default function ProjectSettingsModal({
         <button
           type="button"
           role="tab"
+          aria-selected={tab === "webhooks"}
+          onClick={() => setTab("webhooks")}
+          className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition ${
+            tab === "webhooks"
+              ? "border border-line-strong bg-raised text-fg"
+              : "border border-transparent text-muted hover:text-fg"
+          }`}
+        >
+          <Webhook className="h-3.5 w-3.5" />
+          Webhooks
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={tab === "env"}
           onClick={() => setTab("env")}
           className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition ${
@@ -316,6 +422,152 @@ export default function ProjectSettingsModal({
                 {savingDomain ? "Saving…" : "Save Domain"}
               </button>
             </div>
+          </div>
+        ) : null}
+
+        {tab === "webhooks" ? (
+          <div className="space-y-4">
+            {webhookError ? (
+              <div className="flex items-start gap-2 rounded-md border border-danger/25 bg-danger/[0.06] px-3 py-2">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
+                <p className="text-[11.5px] text-danger/90">{webhookError}</p>
+              </div>
+            ) : null}
+
+            <div className="flex items-center justify-between gap-4 rounded-md border border-line bg-canvas px-4 py-3">
+              <div>
+                <p className="text-[12.5px] font-medium text-fg">Auto-Deploy on Push</p>
+                <p className="mt-0.5 text-[11px] text-dim">
+                  Trigger a build automatically on pushes to{" "}
+                  <code className="font-mono text-muted">{project.branch || "main"}</code>.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoDeploy}
+                disabled={savingAutoDeploy}
+                onClick={() => void toggleAutoDeploy()}
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 disabled:opacity-50 ${
+                  autoDeploy
+                    ? "border-accent/40 bg-accent/25"
+                    : "border-line-strong bg-raised"
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150 ${
+                    autoDeploy ? "translate-x-4 bg-accent" : "translate-x-0.5 bg-dim"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div>
+              <p className="field-label">Webhook URL</p>
+              <div className="flex items-center gap-2 rounded-md border border-line bg-canvas pl-3 pr-1">
+                <input
+                  readOnly
+                  value={webhookUrl}
+                  aria-label="Webhook URL"
+                  className="h-9 min-w-0 flex-1 bg-transparent font-mono text-[11.5px] text-muted outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(webhookUrl);
+                    setCopiedWebhookUrl(true);
+                    window.setTimeout(() => setCopiedWebhookUrl(false), 1_600);
+                  }}
+                  className="btn-secondary h-7 px-2.5 text-[11px]"
+                >
+                  {copiedWebhookUrl ? (
+                    <Check className="h-3 w-3 text-accent" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  {copiedWebhookUrl ? "Copied" : "Copy"}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <p className="field-label">Webhook Secret</p>
+              <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-line bg-canvas py-1 pl-3 pr-1.5">
+                <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg">
+                  {project.webhookSecret
+                    ? showWebhookSecret
+                      ? project.webhookSecret
+                      : "•".repeat(28)
+                    : "Not generated"}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => setShowWebhookSecret((v) => !v)}
+                  className="icon-btn h-7 w-7"
+                  title={showWebhookSecret ? "Hide secret" : "Reveal secret"}
+                  aria-label={showWebhookSecret ? "Hide secret" : "Reveal secret"}
+                >
+                  {showWebhookSecret ? (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={!project.webhookSecret}
+                  onClick={() => {
+                    if (!project.webhookSecret) return;
+                    void navigator.clipboard.writeText(project.webhookSecret);
+                    setCopiedWebhookSecret(true);
+                    window.setTimeout(() => setCopiedWebhookSecret(false), 1_600);
+                  }}
+                  className="btn-secondary h-7 px-2.5 text-[11px]"
+                >
+                  {copiedWebhookSecret ? (
+                    <Check className="h-3 w-3 text-accent" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  {copiedWebhookSecret ? "Copied" : "Copy"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void rotateSecret()}
+                  disabled={rotatingSecret}
+                  className="btn-ghost h-7 px-2 text-[11px]"
+                >
+                  <RefreshCw className={`h-3 w-3 ${rotatingSecret ? "animate-spin" : ""}`} />
+                  Rotate
+                </button>
+              </div>
+              <p className="field-hint">
+                In GitHub → Settings → Webhooks, choose{" "}
+                <code className="font-mono text-muted">application/json</code>, paste the URL &amp;
+                secret, and select <code className="font-mono text-muted">Just the push event</code>.
+              </p>
+            </div>
+
+            {githubConnected ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+                <p className="text-[11px] text-dim">
+                  Register this webhook directly via your connected GitHub account.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void registerGitHubWebhook()}
+                  disabled={registeringWebhook}
+                  className="btn-primary h-8 px-3.5 text-[12px]"
+                >
+                  {registeringWebhook ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Github className="h-3.5 w-3.5" />
+                  )}
+                  {registeringWebhook ? "Connecting…" : "Auto-Connect to GitHub"}
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 
