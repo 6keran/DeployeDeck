@@ -321,13 +321,9 @@ const USERS_ID_IS_INTEGER = (() => {
   return Boolean(idCol && /int/i.test(idCol.type || ""));
 })();
 
-function githubConnectionUserId(user?: AuthUser | null): number {
-  if (!user) return 0;
-  if (typeof user.id === "number") return user.id;
-  const parsed = Number(user.id);
-  if (Number.isSafeInteger(parsed)) return parsed;
-  const digest = crypto.createHash("sha256").update(String(user.id)).digest().readInt32BE(0);
-  return Math.abs(digest) || 1;
+function githubConnectionUserId(_user?: AuthUser | null): number {
+  // All authenticated workspace users share the workspace GitHub OAuth connection.
+  return 0;
 }
 
 function hashPassword(password: string): string {
@@ -3571,12 +3567,8 @@ app.get("/api/github/status", (req: Request & { authUser?: AuthUser }, res) => {
   });
 });
 
-app.post("/api/github/disconnect", (req: Request & { authUser?: AuthUser }, res) => {
-  const userId = githubConnectionUserId(req.authUser);
-  const result = db.prepare("DELETE FROM github_connections WHERE user_id = ?").run(userId);
-  if (result.changes === 0) {
-    db.prepare("DELETE FROM github_connections").run();
-  }
+app.post("/api/github/disconnect", (_req, res) => {
+  db.prepare("DELETE FROM github_connections").run();
   commitCache.clear();
   res.json({ ok: true });
 });
