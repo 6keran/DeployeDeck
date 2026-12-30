@@ -2,6 +2,7 @@
 
 import {
   ChevronRight,
+  Github,
   LogOut,
   Menu,
   RefreshCw,
@@ -13,7 +14,13 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { NAV_ITEMS, VIEW_META } from "@/lib/navigation";
-import type { AuthUser, ServerStats, SystemMetrics, ViewId } from "@/lib/types";
+import type {
+  AuthUser,
+  GitHubConnectionStatus,
+  ServerStats,
+  SystemMetrics,
+  ViewId,
+} from "@/lib/types";
 import Logo from "./logo";
 import NotificationBell from "./notification-bell";
 
@@ -26,6 +33,7 @@ interface HeaderProps {
   onOpenCommandPalette?: () => void;
   onRequestPrune?: () => void;
   pruningDocker?: boolean;
+  githubStatus?: GitHubConnectionStatus | null;
   user?: AuthUser | null;
   stats: ServerStats | null;
   metrics: SystemMetrics | null;
@@ -46,6 +54,7 @@ export default function Header({
   onOpenCommandPalette,
   onRequestPrune,
   pruningDocker = false,
+  githubStatus,
   user,
   stats,
   metrics,
@@ -204,35 +213,67 @@ export default function Header({
           ) : null}
 
           <div
-            className="hidden items-center gap-2.5 rounded-md border border-line bg-panel px-2.5 py-1 font-mono text-[11px] tabular-nums text-muted xl:inline-flex"
-            title={connectionError || "EC2 Host Telemetry"}
+            className="hidden items-center gap-2 rounded-md border border-line bg-panel px-2.5 py-1 font-mono text-[11px] tabular-nums text-muted lg:inline-flex"
+            title={
+              connectionError ||
+              `EC2 ${connected ? "Online" : "Offline"} · CPU ${cpuVal !== null ? `${cpuVal.toFixed(0)}%` : "--"} · RAM ${ramVal !== null ? `${ramVal.toFixed(0)}%` : "--"} · Disk ${diskVal !== null ? `${diskVal.toFixed(0)}%` : "--"}`
+            }
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 connected ? "bg-[#22c55e]" : "bg-[#ef4444]"
               }`}
             />
-            <span>CPU {cpuVal !== null ? `${cpuVal.toFixed(0)}%` : "--"}</span>
-            <span className="text-line-strong">·</span>
-            <span>RAM {ramVal !== null ? `${ramVal.toFixed(0)}%` : "--"}</span>
-            <span className="text-line-strong">·</span>
-            <span>Disk {diskVal !== null ? `${diskVal.toFixed(0)}%` : "--"}</span>
+            <span className="font-sans text-[11px] font-medium text-fg">
+              EC2 · {connected ? "Online" : "Offline"}
+            </span>
+            <span className="hidden text-line-strong xl:inline">|</span>
+            <span className="hidden xl:inline">
+              CPU {cpuVal !== null ? `${cpuVal.toFixed(0)}%` : "--"}
+            </span>
+            <span className="hidden text-line-strong xl:inline">·</span>
+            <span className="hidden xl:inline">
+              RAM {ramVal !== null ? `${ramVal.toFixed(0)}%` : "--"}
+            </span>
+            <span className="hidden text-line-strong xl:inline">·</span>
+            <span className="hidden xl:inline">
+              Disk {diskVal !== null ? `${diskVal.toFixed(0)}%` : "--"}
+            </span>
             {onRequestPrune ? (
               <>
-                <span className="text-line-strong">|</span>
+                <span className="hidden text-line-strong xl:inline">|</span>
                 <button
                   type="button"
                   onClick={onRequestPrune}
                   disabled={pruningDocker}
-                  className="inline-flex items-center gap-1 text-[10.5px] font-sans font-medium text-muted transition-colors duration-150 hover:text-fg disabled:opacity-50"
+                  className="hidden items-center gap-1 text-[10.5px] font-sans font-medium text-muted transition-colors duration-150 hover:text-fg disabled:opacity-50 xl:inline-flex"
                   title="Prune unused Docker images and build cache"
                 >
                   <Trash2 className="h-3 w-3 text-dim" strokeWidth={1.75} />
-                  {pruningDocker ? "Pruning…" : "Prune Docker"}
+                  {pruningDocker ? "Pruning…" : "Prune"}
                 </button>
               </>
             ) : null}
           </div>
+
+          <span
+            className="hidden items-center gap-1.5 rounded-md border border-line bg-panel px-2.5 py-1 font-mono text-[11px] text-muted md:inline-flex"
+            title={
+              githubStatus?.connected
+                ? `Connected to GitHub as @${githubStatus.username}`
+                : "GitHub OAuth not connected (connect inside New Project)"
+            }
+          >
+            <Github className="h-3.5 w-3.5 text-dim" strokeWidth={1.75} />
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                githubStatus?.connected ? "bg-[#22c55e]" : "bg-[#71717a]"
+              }`}
+            />
+            <span className="max-w-[110px] truncate">
+              {githubStatus?.connected ? `@${githubStatus.username || "github"}` : "No GitHub"}
+            </span>
+          </span>
 
           <NotificationBell />
 

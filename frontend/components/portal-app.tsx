@@ -4,7 +4,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Loader2, Trash2, X } from "lucide-react";
 import { ApiError, api, resolveProjectLiveUrls } from "@/lib/api";
-import type { AuthUser, Deployment, Project, ServerStats, SystemMetrics, ViewId } from "@/lib/types";
+import type {
+  AuthUser,
+  Deployment,
+  GitHubConnectionStatus,
+  Project,
+  ServerStats,
+  SystemMetrics,
+  ViewId,
+} from "@/lib/types";
 import { useAuth } from "./auth-provider";
 import CommandPalette from "./command-palette";
 import Header from "./header";
@@ -45,6 +53,7 @@ function PortalShell({
 
   const [stats, setStats] = useState<ServerStats | null>(null);
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
+  const [githubStatus, setGithubStatus] = useState<GitHubConnectionStatus | null>(null);
   const [statsError, setStatsError] = useState<string | null>(null);
   const [projectsSnapshot, setProjectsSnapshot] = useState<Project[]>([]);
 
@@ -105,10 +114,15 @@ function PortalShell({
 
   const refreshProjectsList = useCallback(async () => {
     try {
-      const list = await api.getProjects();
-      if (mountedRef.current) setProjectsSnapshot(list);
+      const [list, gh] = await Promise.all([
+        api.getProjects(),
+        api.getGitHubStatus().catch(() => null),
+      ]);
+      if (!mountedRef.current) return;
+      setProjectsSnapshot(list);
+      if (gh) setGithubStatus(gh);
     } catch {
-      // Silent refresh for palette.
+      // Silent refresh for palette/header.
     }
   }, []);
 
@@ -313,6 +327,7 @@ function PortalShell({
           }}
           onRequestPrune={() => setPruneConfirmOpen(true)}
           pruningDocker={pruningDocker}
+          githubStatus={githubStatus}
           user={user}
           stats={stats}
           metrics={metrics}

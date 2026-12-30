@@ -7,6 +7,8 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Cpu,
   ExternalLink,
@@ -30,6 +32,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  Webhook,
   X,
 } from "lucide-react";
 import { api, resolveProjectLiveUrls } from "@/lib/api";
@@ -43,20 +46,29 @@ import EnvVarsEditor, {
 } from "@/components/env-vars-editor";
 import { Modal } from "@/components/modal";
 import ProjectAnalyticsTab from "@/components/project-analytics-tab";
+import ProjectBuildLogsPanel from "@/components/project-build-logs-panel";
+import ProjectDomainsTab from "@/components/project-domains-tab";
 import ProjectRuntimeLogsTab from "@/components/project-runtime-logs-tab";
 import ProjectSettingsTab from "@/components/project-settings-tab";
+import ProjectWebhooksTab from "@/components/project-webhooks-tab";
 import StatusBadge from "@/components/status-badge";
 import { useSocket } from "@/components/socket-provider";
 import { useToast } from "@/components/toast-provider";
 
-type ProjectTabId = "overview" | "deployments" | "logs" | "analytics" | "environment" | "settings";
+type ProjectTabId =
+  | "overview"
+  | "deployments"
+  | "domains"
+  | "environment"
+  | "webhooks"
+  | "settings";
 
 const PROJECT_TABS: Array<{ id: ProjectTabId; label: string; icon: typeof Layers }> = [
   { id: "overview", label: "Overview", icon: Layers },
-  { id: "deployments", label: "Deployments", icon: History },
-  { id: "logs", label: "Logs", icon: Terminal },
-  { id: "analytics", label: "Analytics", icon: Activity },
-  { id: "environment", label: "Environment", icon: KeyRound },
+  { id: "deployments", label: "Deployments & Logs", icon: Terminal },
+  { id: "domains", label: "Domains", icon: Globe },
+  { id: "environment", label: "Environment Variables", icon: KeyRound },
+  { id: "webhooks", label: "Webhooks & Auto-Deploy", icon: Webhook },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -91,6 +103,8 @@ export default function ProjectDetailView({
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [deployments, setDeployments] = useState<Deployment[]>([]);
   const [deploymentsLoading, setDeploymentsLoading] = useState(true);
+  const [selectedLogDeploymentId, setSelectedLogDeploymentId] = useState<number | null>(null);
+  const [logMode, setLogMode] = useState<"build" | "runtime">("build");
   const [noCache, setNoCache] = useState(false);
 
   const [deploying, setDeploying] = useState(false);
@@ -102,6 +116,7 @@ export default function ProjectDetailView({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [previewBlocked, setPreviewBlocked] = useState(false);
   const [previewTick, setPreviewTick] = useState(0);
+  const [analyticsExpanded, setAnalyticsExpanded] = useState(false);
 
   // Environment tab state
   const [envRows, setEnvRows] = useState<EnvVarDraft[]>([]);
@@ -128,6 +143,7 @@ export default function ProjectDetailView({
     try {
       const list = await api.getProjectDeployments(initialProject.id, 100);
       setDeployments(list);
+      setSelectedLogDeploymentId((prev) => prev ?? list[0]?.id ?? null);
     } catch (err) {
       pushToast({
         type: "error",
@@ -221,12 +237,19 @@ export default function ProjectDetailView({
   const derivedStatus = activeDep
     ? "building"
     : isContainerRunning
-      ? "Ready"
+      ? "live"
       : project.currentDeploymentStatus === "failed"
         ? "failed"
         : container
           ? "stopped"
           : project.currentDeploymentStatus || "idle";
+
+  const selectedLogDeployment =
+    deployments.find((d) => d.id === selectedLogDeploymentId) ??
+    activeDep ??
+    overview?.latestDeployment ??
+    deployments[0] ??
+    null;
 
   const triggerRedeploy = async (override?: { commitSha?: string | null; commitMessage?: string | null }) => {
     if (deploying || activeDep) return;
@@ -238,12 +261,14 @@ export default function ProjectDetailView({
       });
       pushToast({
         type: "info",
-        title: "Deployment queued",
-        message: `${project.name} #${res.deployment.id} started${noCache ? " (--no-cache)" : ""}.`,
+        title: "Deployment started",
+        message: `${project.name} #${res.deployment.id} queued${noCache ? " (--no-cache)" : ""}.`,
       });
       setDeployments((current) => [res.deployment, ...current]);
+      setSelectedLogDeploymentId(res.deployment.id);
+      setLogMode("build");
+      setTab("deployments");
       void loadOverview();
-      onOpenLogs(res.deployment);
     } catch (err) {
       pushToast({
         type: "error",
@@ -348,7 +373,10 @@ export default function ProjectDetailView({
   };
 
   const uptimeSec = isContainerRunning ? computeUptimeSeconds(container?.startedAt) : null;
-  const commitSha = overview?.currentDeployment?.commitSha ?? project.currentCommitSha ?? overview?.latestDeployment?.commitSha;
+  const commitSha =
+    overview?.currentDeployment?.commitSha ??
+    project.currentCommitSha ??
+    overview?.latestDeployment?.commitSha;
   const commitMessage =
     overview?.currentDeployment?.commitMessage ??
     project.currentCommitMessage ??
@@ -356,51 +384,62 @@ export default function ProjectDetailView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-4 border-b border-line pb-5">
+      <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <button type="button" onClick={onBack} className="btn-ghost h-7 px-2 text-[11.5px]">
-            <ArrowLeft className="h-3.5 w-3.5" />
-            All projects
+          <button type="button" onClick={onBack} className="btn-ghost h-8 px-2 text-[12px]">
+            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
+            Back to Projects
           </button>
 
           <div className="flex flex-wrap items-center gap-2">
             {(project.detectedFramework || project.framework) ? (
               <span className="chip">
-                <span className="text-dim">Framework:</span>
+                <span className="text-dim">Stack:</span>
                 {project.detectedFramework || project.framework}
               </span>
             ) : null}
-            <StatusBadge
-              status={derivedStatus === "Ready" ? "success" : derivedStatus}
-            />
+            <StatusBadge status={derivedStatus} />
           </div>
         </div>
 
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="truncate text-[22px] font-semibold tracking-[-0.025em] text-fg">
+              <h1 className="truncate text-[22px] font-semibold tracking-tight text-fg">
                 {project.name}
               </h1>
               <a
                 href={project.repoUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded border border-line bg-panel px-2 py-0.5 font-mono text-[10.5px] text-muted transition hover:text-fg"
+                className="inline-flex items-center gap-1 rounded-md border border-line bg-panel px-2.5 py-1 font-mono text-[11px] text-muted transition-colors duration-150 hover:border-line-strong hover:text-fg"
               >
                 {project.repoUrl.replace(/^https?:\/\/github\.com\//i, "")}
-                <ExternalLink className="h-2.5 w-2.5" />
+                <ExternalLink className="h-3 w-3 text-dim" strokeWidth={1.75} />
               </a>
             </div>
-            <p className="mt-1 flex flex-wrap items-center gap-2 text-[11.5px] text-dim">
-              <span className="inline-flex items-center gap-1 font-mono text-muted">
-                <GitBranch className="h-3 w-3" />
+            <p className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[11.5px] text-dim">
+              <span className="inline-flex items-center gap-1 text-muted">
+                <GitBranch className="h-3.5 w-3.5 text-dim" strokeWidth={1.75} />
                 {project.branch}
               </span>
               <span>·</span>
-              <span className="font-mono">
-                {hostPort ? `:${hostPort} → :${project.containerPort}` : `container :${project.containerPort}`}
+              <span className="tabular-nums">
+                {hostPort ? `:${hostPort} → :${project.containerPort}` : `port :${project.containerPort}`}
               </span>
+              {liveUrl ? (
+                <>
+                  <span>·</span>
+                  <a
+                    href={liveUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-muted underline-offset-2 transition-colors duration-150 hover:text-fg hover:underline"
+                  >
+                    {liveUrl.replace(/^https?:\/\//, "")}
+                  </a>
+                </>
+              ) : null}
             </p>
           </div>
 
@@ -409,14 +448,28 @@ export default function ProjectDetailView({
               type="button"
               onClick={() => void triggerRedeploy()}
               disabled={deploying || Boolean(activeDep)}
-              className="btn-primary h-8 px-3 text-[11.5px]"
+              className="btn-primary h-8 px-3.5 text-[12px]"
             >
               {deploying || activeDep ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
               ) : (
-                <Rocket className="h-3.5 w-3.5" />
+                <Rocket className="h-3.5 w-3.5" strokeWidth={1.75} />
               )}
-              {activeDep ? "Building…" : "Redeploy"}
+              {activeDep ? "Building…" : "Deploy"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setTab("deployments");
+                if (selectedLogDeployment) {
+                  setSelectedLogDeploymentId(selectedLogDeployment.id);
+                }
+              }}
+              className="btn-secondary h-8 px-3 text-[12px]"
+            >
+              <ScrollText className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} />
+              Live Logs
             </button>
 
             {container ? (
@@ -425,12 +478,12 @@ export default function ProjectDetailView({
                   type="button"
                   onClick={() => void runContainerAction("restart")}
                   disabled={containerBusy !== null}
-                  className="btn-secondary h-8 px-2.5 text-[11.5px]"
+                  className="btn-secondary h-8 px-2.5 text-[12px]"
                 >
                   {containerBusy === "restart" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
                   ) : (
-                    <RotateCw className="h-3.5 w-3.5" />
+                    <RotateCw className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} />
                   )}
                   Restart
                 </button>
@@ -438,14 +491,14 @@ export default function ProjectDetailView({
                   type="button"
                   onClick={() => void runContainerAction(isContainerRunning ? "stop" : "start")}
                   disabled={containerBusy !== null}
-                  className="btn-secondary h-8 px-2.5 text-[11.5px]"
+                  className="btn-secondary h-8 px-2.5 text-[12px]"
                 >
                   {containerBusy === "stop" || containerBusy === "start" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
                   ) : isContainerRunning ? (
-                    <Square className="h-3.5 w-3.5 text-danger" />
+                    <Square className="h-3.5 w-3.5 text-[#ef4444]" strokeWidth={1.75} />
                   ) : (
-                    <Play className="h-3.5 w-3.5 text-accent" />
+                    <Play className="h-3.5 w-3.5 text-[#22c55e]" strokeWidth={1.75} />
                   )}
                   {isContainerRunning ? "Stop" : "Start"}
                 </button>
@@ -456,8 +509,8 @@ export default function ProjectDetailView({
 
         <nav
           role="tablist"
-          aria-label="Project sections"
-          className="flex flex-wrap items-center gap-1 pt-1"
+          aria-label="Project workspace tabs"
+          className="flex flex-wrap items-center gap-6 border-b border-line"
         >
           {PROJECT_TABS.map((item) => {
             const Icon = item.icon;
@@ -469,13 +522,13 @@ export default function ProjectDetailView({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setTab(item.id)}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-[11.5px] font-medium transition ${
+                className={`relative -mb-px inline-flex h-10 items-center gap-1.5 border-b-2 text-[12.5px] font-medium transition-colors duration-150 ${
                   active
-                    ? "border-line-strong bg-raised text-fg"
-                    : "border-transparent text-muted hover:bg-white/[0.03] hover:text-fg"
+                    ? "border-[#fafafa] text-fg"
+                    : "border-transparent text-muted hover:text-fg"
                 }`}
               >
-                <Icon className={`h-3.5 w-3.5 ${active ? "text-accent" : "text-dim"}`} />
+                <Icon className="h-[15px] w-[15px]" strokeWidth={1.75} />
                 {item.label}
               </button>
             );
@@ -484,421 +537,560 @@ export default function ProjectDetailView({
       </div>
 
       {tab === "overview" ? (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
-          <section className="panel overflow-hidden">
-            <div className="panel-header">
-              <div className="min-w-0">
-                <h2 className="panel-title">Live Deployment Preview</h2>
-                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
-                  <span className="truncate font-mono text-fg" title={liveUrl || ""}>
-                    {liveUrl || "Container is not currently serving traffic"}
-                  </span>
-                  {fallbackUrl ? (
-                    <a
-                      href={fallbackUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-0.5 font-mono text-[10px] text-dim transition hover:text-fg"
-                      title="Fallback direct IP:port URL"
-                    >
-                      (fallback: {fallbackUrl.replace(/^https?:\/\//, "")})
-                      <ArrowUpRight className="h-2.5 w-2.5" />
-                    </a>
-                  ) : null}
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+            <section className="panel overflow-hidden">
+              <div className="panel-header">
+                <div>
+                  <h2 className="panel-title">Live Deployment &amp; Preview</h2>
+                  <p className="panel-caption mt-0.5">
+                    {liveUrl ? "Serving traffic via Caddy HTTPS proxy." : "No active live container."}
+                  </p>
                 </div>
-              </div>
-              <div className="flex items-center gap-1.5">
                 {liveUrl ? (
-                  <>
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
                         void navigator.clipboard.writeText(liveUrl);
                         setCopiedUrl(true);
+                        pushToast({ type: "success", title: "Copied", message: liveUrl });
                         window.setTimeout(() => setCopiedUrl(false), 1_600);
                       }}
-                      className="btn-secondary h-7 px-2 text-[10.5px]"
+                      className="btn-secondary h-7 px-2.5 text-[11px]"
                     >
-                      {copiedUrl ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
-                      {copiedUrl ? "Copied!" : "Copy URL"}
+                      {copiedUrl ? (
+                        <Check className="h-3 w-3 text-[#22c55e]" strokeWidth={1.75} />
+                      ) : (
+                        <Copy className="h-3 w-3" strokeWidth={1.75} />
+                      )}
+                      {copiedUrl ? "Copied" : "Copy URL"}
                     </button>
                     <a
                       href={liveUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="btn-primary h-7 px-2.5 text-[10.5px]"
+                      className="btn-primary h-7 px-2.5 text-[11px]"
                     >
-                      Visit Live Site
-                      <ArrowUpRight className="h-3 w-3" />
+                      Visit Site
+                      <ArrowUpRight className="h-3 w-3" strokeWidth={1.75} />
                     </a>
-                  </>
+                  </div>
                 ) : null}
               </div>
-            </div>
 
-            <div className="p-4">
-              {liveUrl && !previewBlocked ? (
-                <div className="space-y-2">
-                  <div className="relative aspect-[16/10] w-full overflow-hidden rounded-md border border-line bg-[#060709]">
-                    <iframe
-                      key={`${liveUrl}-${previewTick}`}
-                      src={liveUrl}
-                      title={`${project.name} live preview`}
-                      sandbox="allow-same-origin allow-scripts"
-                      onError={() => setPreviewBlocked(true)}
-                      className="pointer-events-none h-[200%] w-[200%] origin-top-left scale-50 select-none border-0 bg-white"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-[10px] text-dim">
-                    <span>Scaled non-interactive live preview</span>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewBlocked(true)}
-                      className="text-muted underline hover:text-fg"
-                    >
-                      Blank or X-Frame-Options blocked?
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex aspect-[16/10] flex-col items-center justify-center rounded-md border border-dashed border-line bg-[#08090b] px-6 text-center">
-                  <Globe className="h-6 w-6 text-dim" />
-                  <p className="mt-2.5 text-[12px] font-medium text-fg">
-                    {liveUrl ? "Preview blocked or unavailable in iframe" : "Deployment is stopped"}
-                  </p>
-                  <p className="mt-1 max-w-sm text-[11px] text-dim">
-                    {liveUrl
-                      ? "The target app may send X-Frame-Options / CSP frame-ancestors headers."
-                      : "Start the container or trigger a deployment to inspect the live preview."}
-                  </p>
-                  {liveUrl ? (
-                    <div className="mt-3 flex items-center gap-2">
-                      <a href={liveUrl} target="_blank" rel="noreferrer" className="btn-primary h-7 px-3 text-[11px]">
-                        Visit Live Site
-                        <ArrowUpRight className="h-3 w-3" />
-                      </a>
+              <div className="p-4">
+                {liveUrl && !previewBlocked ? (
+                  <div className="space-y-2">
+                    <div className="relative aspect-[16/10] w-full overflow-hidden rounded-md border border-line bg-[#050507]">
+                      <iframe
+                        key={`${liveUrl}-${previewTick}`}
+                        src={liveUrl}
+                        title={`${project.name} live preview`}
+                        sandbox="allow-same-origin allow-scripts"
+                        onError={() => setPreviewBlocked(true)}
+                        className="pointer-events-none h-[200%] w-[200%] origin-top-left scale-50 select-none border-0 bg-white"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-dim">
+                      <span>Non-interactive viewport snapshot</span>
                       <button
                         type="button"
-                        onClick={() => {
-                          setPreviewBlocked(false);
-                          setPreviewTick((t) => t + 1);
-                        }}
-                        className="btn-secondary h-7 px-2.5 text-[11px]"
+                        onClick={() => setPreviewBlocked(true)}
+                        className="text-muted underline transition-colors duration-150 hover:text-fg"
                       >
-                        Retry iframe
+                        Hide iframe
                       </button>
                     </div>
-                  ) : null}
-                </div>
-              )}
-            </div>
-          </section>
-
-          <div className="space-y-5">
-            <section className="panel overflow-hidden">
-              <div className="panel-header">
-                <h2 className="panel-title">Production Status</h2>
-                <StatusBadge status={derivedStatus === "Ready" ? "success" : derivedStatus} />
-              </div>
-              <dl className="grid grid-cols-[120px_minmax(0,1fr)] gap-y-2.5 p-4 text-[11.5px]">
-                <dt className="text-dim">Status</dt>
-                <dd className="font-mono text-fg">
-                  {activeDep ? "Building" : isContainerRunning ? "Ready (Live)" : container ? "Stopped" : "Not deployed"}
-                </dd>
-                <dt className="text-dim">Branch</dt>
-                <dd className="font-mono text-muted">{project.branch}</dd>
-                <dt className="text-dim">Latest commit</dt>
-                <dd className="truncate font-mono text-muted" title={commitMessage || ""}>
-                  {shortSha(commitSha)} {commitMessage ? `— ${commitMessage}` : ""}
-                </dd>
-                <dt className="text-dim">Live URL</dt>
-                <dd className="min-w-0 font-mono">
-                  {liveUrl ? (
-                    <span className="flex flex-wrap items-center gap-2">
-                      <a
-                        href={liveUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="truncate text-accent hover:underline"
-                      >
-                        {liveUrl}
-                      </a>
-                      {fallbackUrl ? (
+                  </div>
+                ) : (
+                  <div className="flex aspect-[16/10] flex-col items-center justify-center rounded-md border border-dashed border-line bg-canvas px-6 text-center">
+                    <Globe className="h-6 w-6 text-dim" strokeWidth={1.75} />
+                    <p className="mt-2.5 text-[12.5px] font-medium text-fg">
+                      {liveUrl ? "Preview hidden or blocked by site headers" : "Container is not running"}
+                    </p>
+                    <p className="mt-1 max-w-sm text-[11.5px] text-dim">
+                      {liveUrl
+                        ? "Some sites send X-Frame-Options or CSP headers that prevent embedding."
+                        : "Deploy or start this container to preview the live application."}
+                    </p>
+                    {liveUrl ? (
+                      <div className="mt-3 flex items-center gap-2">
                         <a
-                          href={fallbackUrl}
+                          href={liveUrl}
                           target="_blank"
                           rel="noreferrer"
-                          className="text-[10.5px] text-dim hover:text-fg"
+                          className="btn-primary h-7 px-3 text-[11px]"
                         >
-                          ({fallbackUrl.replace(/^https?:\/\//, "")})
+                          Visit Site
+                          <ArrowUpRight className="h-3 w-3" strokeWidth={1.75} />
                         </a>
-                      ) : null}
-                    </span>
-                  ) : (
-                    <span className="text-dim">{project.publicUrl || "—"}</span>
-                  )}
-                </dd>
-                <dt className="text-dim">Host port</dt>
-                <dd className="font-mono text-fg">{hostPort ?? "—"}</dd>
-                <dt className="text-dim">Container port</dt>
-                <dd className="font-mono text-muted">{project.containerPort}</dd>
-                <dt className="text-dim">Uptime</dt>
-                <dd className="font-mono text-muted">
-                  {uptimeSec !== null ? formatUptime(uptimeSec) : "—"}
-                </dd>
-                <dt className="text-dim">Framework</dt>
-                <dd className="font-mono text-muted">
-                  {project.detectedFramework || project.framework || "Dockerfile"}
-                </dd>
-              </dl>
-            </section>
-
-            <section className="panel overflow-hidden">
-              <div className="panel-header">
-                <div>
-                  <h2 className="panel-title">Live Container Resource Stats</h2>
-                  <p className="panel-caption mt-0.5">
-                    {overviewLoading
-                      ? "Querying docker stats..."
-                      : stats
-                        ? "Live snapshot via docker stats"
-                        : "Available while container is running"}
-                  </p>
-                </div>
-                <Cpu className="h-4 w-4 text-dim" />
-              </div>
-              <div className="grid grid-cols-2 gap-px bg-line">
-                <div className="bg-panel p-3.5">
-                  <span className="inline-flex items-center gap-1 text-[10.5px] text-dim">
-                    <Cpu className="h-3 w-3" />
-                    CPU %
-                  </span>
-                  <p className="mt-1.5 font-mono text-[17px] font-medium text-fg tabular-nums">
-                    {stats?.cpuPerc ?? "--"}
-                  </p>
-                </div>
-                <div className="bg-panel p-3.5">
-                  <span className="inline-flex items-center gap-1 text-[10.5px] text-dim">
-                    <MemoryStick className="h-3 w-3" />
-                    Memory
-                  </span>
-                  <p className="mt-1.5 truncate font-mono text-[14px] font-medium text-fg tabular-nums" title={stats?.memUsage || ""}>
-                    {stats?.memUsage ?? "--"}
-                  </p>
-                  <p className="mt-0.5 font-mono text-[10px] text-dim">{stats?.memPerc ?? ""}</p>
-                </div>
-                <div className="bg-panel p-3.5">
-                  <span className="inline-flex items-center gap-1 text-[10.5px] text-dim">
-                    <Network className="h-3 w-3" />
-                    Network I/O
-                  </span>
-                  <p className="mt-1.5 truncate font-mono text-[13px] font-medium text-muted tabular-nums">
-                    {stats?.netIo ?? "--"}
-                  </p>
-                </div>
-                <div className="bg-panel p-3.5">
-                  <span className="inline-flex items-center gap-1 text-[10.5px] text-dim">
-                    <HardDrive className="h-3 w-3" />
-                    PIDs / Block I/O
-                  </span>
-                  <p className="mt-1.5 truncate font-mono text-[13px] font-medium text-muted tabular-nums">
-                    {stats ? `${stats.pids} pids · ${stats.blockIo}` : "--"}
-                  </p>
-                </div>
-              </div>
-            </section>
-          </div>
-        </div>
-      ) : tab === "deployments" ? (
-        <section className="panel overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
-            <div className="flex items-center gap-2">
-              <h2 className="panel-title">Project Deployments</h2>
-              <span className="chip">{deployments.length}</span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-muted">
-                <input
-                  type="checkbox"
-                  checked={noCache}
-                  onChange={(e) => setNoCache(e.target.checked)}
-                  className="accent-accent"
-                />
-                Clear Docker build cache (--no-cache)
-              </label>
-
-              <button
-                type="button"
-                onClick={() => void loadDeployments()}
-                disabled={deploymentsLoading}
-                className="btn-secondary h-7 px-2.5 text-[11px]"
-              >
-                <RefreshCw className={`h-3 w-3 ${deploymentsLoading ? "animate-spin" : ""}`} />
-                Refresh
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void triggerRedeploy()}
-                disabled={deploying || Boolean(activeDep)}
-                className="btn-primary h-7 px-2.5 text-[11px]"
-              >
-                <Rocket className="h-3 w-3" />
-                Redeploy
-              </button>
-            </div>
-          </div>
-
-          {deploymentsLoading && deployments.length === 0 ? (
-            <div className="space-y-2 p-4">
-              <div className="skeleton h-12 w-full" />
-              <div className="skeleton h-12 w-full" />
-            </div>
-          ) : deployments.length === 0 ? (
-            <div className="p-8 text-center text-[12px] text-dim">
-              No deployments yet for {project.name}.
-            </div>
-          ) : (
-            <div className="divide-y divide-line/70">
-              {deployments.map((dep) => {
-                const isCurrent = project.currentDeploymentId === dep.id;
-                const canRollback = dep.status === "success" && !isCurrent;
-                const isRunningDep = dep.status === "running" || dep.status === "queued";
-                return (
-                  <div
-                    key={dep.id}
-                    className="flex flex-col gap-3 px-4 py-3.5 transition hover:bg-white/[0.018] lg:flex-row lg:items-center lg:justify-between"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[11.5px] font-medium text-fg">
-                          #{dep.id}
-                        </span>
-                        <StatusBadge status={dep.status} />
-                        {isCurrent ? (
-                          <span className="rounded border border-accent/25 bg-accent/[0.08] px-1.5 py-0.5 text-[9.5px] font-medium text-accent">
-                            Production
-                          </span>
-                        ) : null}
-                        <span className="font-mono text-[10.5px] text-dim">{dep.branch}</span>
-                        <span className="font-mono text-[10.5px] text-muted">
-                          {shortSha(dep.commitSha)}
-                        </span>
-                        <span className="truncate text-[11.5px] text-muted">
-                          {dep.commitMessage || "Manual deployment"}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-3 font-mono text-[10px] text-dim">
-                        <span>Duration: {durationBetween(dep.startedAt, dep.finishedAt)}</span>
-                        <span>·</span>
-                        <span title={formatShortDate(dep.createdAt)}>{timeAgo(dep.createdAt)}</span>
-                        {dep.hostPort ? (
-                          <>
-                            <span>·</span>
-                            <span>port :{dep.hostPort}</span>
-                          </>
-                        ) : null}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => onOpenLogs(dep)}
-                        className="btn-secondary h-7 px-2.5 text-[11px]"
-                      >
-                        <ScrollText className="h-3 w-3" />
-                        Inspect Logs
-                      </button>
-
-                      {canRollback ? (
                         <button
                           type="button"
-                          onClick={() => void handleRollback(dep)}
-                          disabled={Boolean(rollingBackId)}
+                          onClick={() => {
+                            setPreviewBlocked(false);
+                            setPreviewTick((t) => t + 1);
+                          }}
                           className="btn-secondary h-7 px-2.5 text-[11px]"
                         >
-                          {rollingBackId === dep.id ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <RotateCcw className="h-3 w-3" />
-                          )}
-                          Promote / Rollback
+                          Show iframe
                         </button>
-                      ) : null}
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void triggerRedeploy({
-                            commitSha: dep.commitSha,
-                            commitMessage: dep.commitMessage,
-                          })
-                        }
-                        disabled={deploying || Boolean(activeDep)}
-                        className="btn-ghost h-7 px-2 text-[11px]"
-                      >
-                        <RotateCw className="h-3 w-3" />
-                        Redeploy
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteDep(dep)}
-                        disabled={isRunningDep}
-                        className="icon-btn h-7 w-7 hover:border-danger/30 hover:text-danger disabled:opacity-40"
-                        title="Delete deployment"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                      </div>
+                    ) : null}
                   </div>
-                );
-              })}
+                )}
+              </div>
+            </section>
+
+            <div className="space-y-5">
+              <section className="panel overflow-hidden">
+                <div className="panel-header">
+                  <div>
+                    <h2 className="panel-title">Production Status</h2>
+                    <p className="panel-caption mt-0.5">Active runtime metadata and domain routing.</p>
+                  </div>
+                  <StatusBadge status={derivedStatus} />
+                </div>
+                <dl className="grid grid-cols-[120px_minmax(0,1fr)] gap-y-2.5 p-4 text-[12px]">
+                  <dt className="text-dim">Status</dt>
+                  <dd className="font-mono text-fg">
+                    {activeDep
+                      ? "Building"
+                      : isContainerRunning
+                        ? "Live"
+                        : container
+                          ? "Stopped"
+                          : "Not deployed"}
+                  </dd>
+                  <dt className="text-dim">Branch</dt>
+                  <dd className="font-mono text-muted">{project.branch}</dd>
+                  <dt className="text-dim">Commit</dt>
+                  <dd className="truncate font-mono text-muted" title={commitMessage || ""}>
+                    {shortSha(commitSha)} {commitMessage ? `— ${commitMessage}` : ""}
+                  </dd>
+                  <dt className="text-dim">Live URL</dt>
+                  <dd className="min-w-0 font-mono">
+                    {liveUrl ? (
+                      <span className="flex flex-wrap items-center gap-2">
+                        <a
+                          href={liveUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="truncate text-fg underline-offset-2 hover:underline"
+                        >
+                          {liveUrl.replace(/^https?:\/\//, "")}
+                        </a>
+                        {fallbackUrl ? (
+                          <a
+                            href={fallbackUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[11px] text-dim hover:text-fg"
+                          >
+                            ({fallbackUrl.replace(/^https?:\/\//, "")})
+                          </a>
+                        ) : null}
+                      </span>
+                    ) : (
+                      <span className="text-dim">{project.publicUrl || "Pending deploy"}</span>
+                    )}
+                  </dd>
+                  <dt className="text-dim">Port Mapping</dt>
+                  <dd className="font-mono tabular-nums text-muted">
+                    {hostPort ? `${hostPort} → ${project.containerPort}` : `Container ${project.containerPort}`}
+                  </dd>
+                  <dt className="text-dim">Uptime</dt>
+                  <dd className="font-mono tabular-nums text-muted">
+                    {uptimeSec !== null ? formatUptime(uptimeSec) : "—"}
+                  </dd>
+                  <dt className="text-dim">Quick Actions</dt>
+                  <dd className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTab("deployments")}
+                      className="text-[11.5px] font-medium text-fg underline underline-offset-2 hover:text-muted"
+                    >
+                      Open Build Logs →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTab("domains")}
+                      className="text-[11.5px] font-medium text-muted underline underline-offset-2 hover:text-fg"
+                    >
+                      Manage Domains
+                    </button>
+                  </dd>
+                </dl>
+              </section>
+
+              <section className="panel overflow-hidden">
+                <div className="panel-header">
+                  <div>
+                    <h2 className="panel-title">Container Resource Telemetry</h2>
+                    <p className="panel-caption mt-0.5">
+                      {overviewLoading
+                        ? "Querying docker stats..."
+                        : stats
+                          ? "Live metrics sampled from running container."
+                          : "Available while container is live."}
+                    </p>
+                  </div>
+                  <Cpu className="h-4 w-4 text-dim" strokeWidth={1.75} />
+                </div>
+                <div className="grid grid-cols-2 gap-px bg-line">
+                  <div className="bg-panel p-3.5">
+                    <span className="inline-flex items-center gap-1 text-[11px] text-dim">
+                      <Cpu className="h-3 w-3" strokeWidth={1.75} />
+                      CPU %
+                    </span>
+                    <p className="mt-1.5 font-mono text-[17px] font-medium tabular-nums text-fg">
+                      {stats?.cpuPerc ?? "--"}
+                    </p>
+                  </div>
+                  <div className="bg-panel p-3.5">
+                    <span className="inline-flex items-center gap-1 text-[11px] text-dim">
+                      <MemoryStick className="h-3 w-3" strokeWidth={1.75} />
+                      Memory
+                    </span>
+                    <p
+                      className="mt-1.5 truncate font-mono text-[14px] font-medium tabular-nums text-fg"
+                      title={stats?.memUsage || ""}
+                    >
+                      {stats?.memUsage ?? "--"}
+                    </p>
+                    <p className="mt-0.5 font-mono text-[10.5px] text-dim">{stats?.memPerc ?? ""}</p>
+                  </div>
+                  <div className="bg-panel p-3.5">
+                    <span className="inline-flex items-center gap-1 text-[11px] text-dim">
+                      <Network className="h-3 w-3" strokeWidth={1.75} />
+                      Network I/O
+                    </span>
+                    <p className="mt-1.5 truncate font-mono text-[13px] font-medium tabular-nums text-muted">
+                      {stats?.netIo ?? "--"}
+                    </p>
+                  </div>
+                  <div className="bg-panel p-3.5">
+                    <span className="inline-flex items-center gap-1 text-[11px] text-dim">
+                      <HardDrive className="h-3 w-3" strokeWidth={1.75} />
+                      PIDs / Block I/O
+                    </span>
+                    <p className="mt-1.5 truncate font-mono text-[13px] font-medium tabular-nums text-muted">
+                      {stats ? `${stats.pids} pids · ${stats.blockIo}` : "--"}
+                    </p>
+                  </div>
+                </div>
+              </section>
             </div>
-          )}
-        </section>
-      ) : tab === "logs" ? (
-        <ProjectRuntimeLogsTab projectId={project.id} />
-      ) : tab === "analytics" ? (
-        <ProjectAnalyticsTab project={project} />
-      ) : tab === "environment" ? (
-        <section className="panel space-y-4 p-4">
-          {envLoading && !envLoaded ? (
-            <div className="space-y-2">
-              <div className="skeleton h-6 w-48" />
-              <div className="skeleton h-10 w-full" />
+          </div>
+
+          <section className="panel overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setAnalyticsExpanded((prev) => !prev)}
+              aria-expanded={analyticsExpanded}
+              className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors duration-150 hover:bg-raised/40"
+            >
+              <div className="flex items-center gap-2.5">
+                <Activity className="h-4 w-4 text-dim" strokeWidth={1.75} />
+                <div>
+                  <h2 className="panel-title">Web Analytics &amp; Traffic Beacon</h2>
+                  <p className="panel-caption mt-0.5">
+                    Inspect visitor metrics, proxy requests, and the embeddable analytics snippet.
+                  </p>
+                </div>
+              </div>
+              {analyticsExpanded ? (
+                <ChevronDown className="h-4 w-4 text-dim" strokeWidth={1.75} />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-dim" strokeWidth={1.75} />
+              )}
+            </button>
+            {analyticsExpanded ? (
+              <div className="border-t border-line p-5">
+                <ProjectAnalyticsTab project={project} />
+              </div>
+            ) : null}
+          </section>
+        </div>
+      ) : tab === "deployments" ? (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex rounded-md border border-line bg-chrome p-0.5">
+              <button
+                type="button"
+                onClick={() => setLogMode("build")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded px-3 text-[12px] font-medium transition-colors duration-150 ${
+                  logMode === "build" ? "bg-raised text-fg" : "text-muted hover:text-fg"
+                }`}
+              >
+                <ScrollText className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Build Logs
+              </button>
+              <button
+                type="button"
+                onClick={() => setLogMode("runtime")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded px-3 text-[12px] font-medium transition-colors duration-150 ${
+                  logMode === "runtime" ? "bg-raised text-fg" : "text-muted hover:text-fg"
+                }`}
+              >
+                <Terminal className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Live Runtime Logs
+              </button>
             </div>
+
+            {selectedLogDeployment && logMode === "build" ? (
+              <button
+                type="button"
+                onClick={() => onOpenLogs(selectedLogDeployment)}
+                className="btn-secondary h-8 px-3 text-[11.5px]"
+              >
+                Pop Out Drawer
+              </button>
+            ) : null}
+          </div>
+
+          {logMode === "build" ? (
+            <ProjectBuildLogsPanel deployment={selectedLogDeployment} />
           ) : (
-            <>
-              <EnvVarsEditor
-                rows={envRows}
-                onChange={(next) => {
-                  setEnvRows(next);
-                  setEnvDirty(true);
-                }}
-                disabled={envSaving}
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-                <span className="text-[11px] text-dim">
-                  {envDirty
-                    ? "Unsaved changes — redeploy after saving to apply to containers."
-                    : "Synced with database and runtime env file."}
-                </span>
+            <ProjectRuntimeLogsTab projectId={project.id} />
+          )}
+
+          <section className="panel overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-chrome px-5 py-3.5">
+              <div>
+                <div className="flex items-center gap-2">
+                  <History className="h-4 w-4 text-dim" strokeWidth={1.75} />
+                  <h2 className="panel-title">Deployment History</h2>
+                  <span className="chip tabular-nums">{deployments.length}</span>
+                </div>
+                <p className="panel-caption mt-0.5">
+                  Select a build to inspect logs, promote a previous image version, or trigger a fresh deploy.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-muted">
+                  <input
+                    type="checkbox"
+                    checked={noCache}
+                    onChange={(e) => setNoCache(e.target.checked)}
+                    className="accent-[#fafafa]"
+                  />
+                  Clear cache (--no-cache)
+                </label>
+
                 <button
                   type="button"
-                  onClick={() => void saveEnv()}
-                  disabled={envSaving || (!envDirty && envLoaded)}
-                  className="btn-primary h-8 px-3.5 text-[11.5px]"
+                  onClick={() => void loadDeployments()}
+                  disabled={deploymentsLoading}
+                  className="btn-secondary h-8 px-3 text-[11.5px]"
                 >
-                  {envSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                  {envSaving ? "Saving…" : "Save variables"}
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${deploymentsLoading ? "animate-spin" : ""}`}
+                    strokeWidth={1.75}
+                  />
+                  Refresh
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void triggerRedeploy()}
+                  disabled={deploying || Boolean(activeDep)}
+                  className="btn-primary h-8 px-3 text-[11.5px]"
+                >
+                  <Rocket className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Redeploy
                 </button>
               </div>
-            </>
-          )}
+            </div>
+
+            {deploymentsLoading && deployments.length === 0 ? (
+              <div className="space-y-2 p-5">
+                <div className="skeleton h-12 w-full" />
+                <div className="skeleton h-12 w-full" />
+              </div>
+            ) : deployments.length === 0 ? (
+              <div className="p-8 text-center text-[12px] text-dim">
+                No deployments recorded yet for {project.name}.
+              </div>
+            ) : (
+              <div className="divide-y divide-line">
+                {deployments.map((dep) => {
+                  const isCurrent = project.currentDeploymentId === dep.id;
+                  const isSelected = selectedLogDeployment?.id === dep.id && logMode === "build";
+                  const canRollback = dep.status === "success" && !isCurrent;
+                  const isRunningDep = dep.status === "running" || dep.status === "queued";
+                  return (
+                    <div
+                      key={dep.id}
+                      className={`flex flex-col gap-3 px-5 py-3.5 transition-colors duration-150 lg:flex-row lg:items-center lg:justify-between ${
+                        isSelected ? "bg-raised/60" : "hover:bg-raised/30"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[12px] font-semibold tabular-nums text-fg">
+                            #{dep.id}
+                          </span>
+                          <StatusBadge status={dep.status} />
+                          {isCurrent ? (
+                            <span className="rounded border border-[#22c55e]/25 bg-[#22c55e]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#22c55e]">
+                              Production
+                            </span>
+                          ) : null}
+                          <span className="font-mono text-[11px] text-dim">{dep.branch}</span>
+                          <span className="font-mono text-[11px] text-muted">
+                            {shortSha(dep.commitSha)}
+                          </span>
+                          <span className="truncate text-[12px] text-muted">
+                            {dep.commitMessage || "Manual deployment"}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums text-dim">
+                          <span>Duration: {durationBetween(dep.startedAt, dep.finishedAt)}</span>
+                          <span>·</span>
+                          <span title={formatShortDate(dep.createdAt)}>{timeAgo(dep.createdAt)}</span>
+                          {dep.hostPort ? (
+                            <>
+                              <span>·</span>
+                              <span>:{dep.hostPort}</span>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedLogDeploymentId(dep.id);
+                            setLogMode("build");
+                          }}
+                          className={`btn-secondary h-7 px-2.5 text-[11px] ${
+                            isSelected ? "border-[#fafafa] text-fg" : ""
+                          }`}
+                        >
+                          <ScrollText className="h-3 w-3" strokeWidth={1.75} />
+                          View Logs
+                        </button>
+
+                        {canRollback ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleRollback(dep)}
+                            disabled={Boolean(rollingBackId)}
+                            className="btn-secondary h-7 px-2.5 text-[11px]"
+                          >
+                            {rollingBackId === dep.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.75} />
+                            ) : (
+                              <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
+                            )}
+                            Rollback
+                          </button>
+                        ) : null}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void triggerRedeploy({
+                              commitSha: dep.commitSha,
+                              commitMessage: dep.commitMessage,
+                            })
+                          }
+                          disabled={deploying || Boolean(activeDep)}
+                          className="btn-ghost h-7 px-2 text-[11px]"
+                        >
+                          <RotateCw className="h-3 w-3" strokeWidth={1.75} />
+                          Redeploy
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteDep(dep)}
+                          disabled={isRunningDep}
+                          className="icon-btn h-7 w-7 hover:border-danger/30 hover:text-danger disabled:opacity-40"
+                          title="Delete deployment"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : tab === "domains" ? (
+        <ProjectDomainsTab
+          project={project}
+          onUpdated={(updated) => {
+            setProject(updated);
+            onProjectUpdated(updated);
+          }}
+        />
+      ) : tab === "environment" ? (
+        <section className="panel overflow-hidden">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">Environment Variables</h2>
+              <p className="panel-caption mt-0.5">
+                Injected during build via <code className="font-mono">.env.local</code> and at
+                runtime via <code className="font-mono">--env-file</code>. Values are masked from build logs.
+              </p>
+            </div>
+            <KeyRound className="h-4 w-4 text-dim" strokeWidth={1.75} />
+          </div>
+
+          <div className="space-y-4 p-5">
+            {envLoading && !envLoaded ? (
+              <div className="space-y-2">
+                <div className="skeleton h-8 w-48" />
+                <div className="skeleton h-12 w-full" />
+              </div>
+            ) : (
+              <>
+                <EnvVarsEditor
+                  rows={envRows}
+                  onChange={(next) => {
+                    setEnvRows(next);
+                    setEnvDirty(true);
+                  }}
+                  disabled={envSaving}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+                  <span className="text-[11.5px] text-dim">
+                    {envDirty
+                      ? "Unsaved changes — redeploy after saving to apply updates to running containers."
+                      : "Redeploy after saving to apply updated variables."}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void saveEnv()}
+                    disabled={envSaving || (!envDirty && envLoaded)}
+                    className="btn-primary h-9 px-4"
+                  >
+                    {envSaving ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
+                    ) : (
+                      <Save className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    )}
+                    {envSaving ? "Saving…" : "Save Changes"}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </section>
+      ) : tab === "webhooks" ? (
+        <ProjectWebhooksTab
+          project={project}
+          onUpdated={(updated) => {
+            setProject(updated);
+            onProjectUpdated(updated);
+          }}
+        />
       ) : (
         <ProjectSettingsTab
           project={project}
@@ -921,14 +1113,14 @@ export default function ProjectDetailView({
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-3">
                 <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-danger/30 bg-danger/10 text-danger">
-                  <AlertTriangle className="h-4 w-4" />
+                  <AlertTriangle className="h-4 w-4" strokeWidth={1.75} />
                 </span>
                 <div>
-                  <h2 id="delete-deployment-title" className="text-[14px] font-medium text-fg">
+                  <h3 id="delete-deployment-title" className="text-[14px] font-semibold text-fg">
                     Delete deployment #{confirmDeleteDep.id}?
-                  </h2>
+                  </h3>
                   <p className="mt-1 text-[11.5px] leading-5 text-muted">
-                    Removes the stored log file, unused Docker image tag, and SQLite record.
+                    Removes the stored log file, unused Docker image tag, and database record.
                   </p>
                 </div>
               </div>
@@ -936,14 +1128,16 @@ export default function ProjectDetailView({
                 type="button"
                 onClick={() => setConfirmDeleteDep(null)}
                 className="icon-btn h-7 w-7"
+                aria-label="Close"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-3.5 w-3.5" strokeWidth={1.75} />
               </button>
             </div>
 
             {project.currentDeploymentId === confirmDeleteDep.id ? (
-              <div className="rounded-md border border-warn/30 bg-warn/[0.08] px-3 py-2 text-[11.5px] text-warn">
-                Warning: this is currently the active live deployment. Deleting it will stop and remove the running container.
+              <div className="rounded-md border border-[#eab308]/30 bg-[#eab308]/10 px-3 py-2 text-[11.5px] text-[#eab308]">
+                Warning: this is currently the active live deployment. Deleting it will stop and
+                remove the running container.
               </div>
             ) : null}
 
@@ -962,9 +1156,9 @@ export default function ProjectDetailView({
                 className="btn-danger"
               >
                 {deletingDep ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
                 ) : (
-                  <Trash2 className="h-3.5 w-3.5" />
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
                 )}
                 {deletingDep ? "Deleting…" : "Delete deployment"}
               </button>

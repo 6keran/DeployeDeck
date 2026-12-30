@@ -11,7 +11,6 @@ import {
   Rocket,
   RotateCw,
   ScrollText,
-  Settings,
   Square,
 } from "lucide-react";
 import { resolveProjectLiveUrls } from "@/lib/api";
@@ -32,7 +31,7 @@ interface ProjectCardProps {
   onRestart?: (project: Project) => void;
   onStop?: (project: Project) => void;
   onOpenLogs: (project: Project) => void;
-  onOpenSettings: (project: Project) => void;
+  onOpenSettings?: (project: Project) => void;
   onSelectProject?: (project: Project) => void;
 }
 
@@ -227,7 +226,26 @@ export default function ProjectCard({
         </div>
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-line pt-3.5">
+      <div className="mt-4 flex items-center gap-1.5 border-t border-line pt-3.5">
+        {onSelectProject ? (
+          <button
+            type="button"
+            onClick={() => onSelectProject(project)}
+            className="btn-secondary h-8 flex-1 text-[12px]"
+          >
+            <ExternalLink className="h-[14px] w-[14px] text-muted" strokeWidth={1.75} />
+            Open
+          </button>
+        ) : onOpenSettings ? (
+          <button
+            type="button"
+            onClick={() => onOpenSettings(project)}
+            className="btn-secondary h-8 flex-1 text-[12px]"
+          >
+            Open
+          </button>
+        ) : null}
+
         <button
           type="button"
           onClick={() => onDeploy(project)}
@@ -242,12 +260,21 @@ export default function ProjectCard({
           {building ? "Building…" : "Deploy"}
         </button>
 
+        <button
+          type="button"
+          onClick={() => onOpenLogs(project)}
+          className="btn-secondary h-8 px-2.5 text-[12px]"
+        >
+          <ScrollText className="h-[14px] w-[14px] text-muted" strokeWidth={1.75} />
+          Logs
+        </button>
+
         {hasDeployment && onRestart ? (
           <button
             type="button"
             onClick={() => onRestart(project)}
             disabled={building || Boolean(actionBusy)}
-            className="btn-secondary h-8 px-2.5 text-[12px]"
+            className="icon-btn h-8 w-8 shrink-0"
             title="Restart running container"
             aria-label={`Restart ${project.name}`}
           >
@@ -256,7 +283,6 @@ export default function ProjectCard({
             ) : (
               <RotateCw className="h-[14px] w-[14px] text-muted" strokeWidth={1.75} />
             )}
-            <span className="hidden sm:inline">Restart</span>
           </button>
         ) : null}
 
@@ -265,7 +291,7 @@ export default function ProjectCard({
             type="button"
             onClick={() => onStop(project)}
             disabled={building || Boolean(actionBusy)}
-            className="btn-secondary h-8 px-2.5 text-[12px]"
+            className="icon-btn h-8 w-8 shrink-0 hover:border-danger/35 hover:text-danger"
             title="Stop container"
             aria-label={`Stop ${project.name}`}
           >
@@ -274,27 +300,8 @@ export default function ProjectCard({
             ) : (
               <Square className="h-[14px] w-[14px] text-muted" strokeWidth={1.75} />
             )}
-            <span className="hidden sm:inline">Stop</span>
           </button>
         ) : null}
-
-        <button
-          type="button"
-          onClick={() => onOpenLogs(project)}
-          className="btn-secondary h-8 px-2.5 text-[12px]"
-        >
-          <ScrollText className="h-[15px] w-[15px] text-muted" strokeWidth={1.75} />
-          Logs
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onOpenSettings(project)}
-          className="btn-secondary h-8 px-2.5 text-[12px]"
-        >
-          <Settings className="h-[15px] w-[15px] text-muted" strokeWidth={1.75} />
-          Settings
-        </button>
       </div>
     </article>
   );

@@ -16,7 +16,6 @@ import {
 import { api } from "@/lib/api";
 import type { Deployment, Project } from "@/lib/types";
 import AddProjectModal from "@/components/add-project-modal";
-import DockerfileGuide from "@/components/dockerfile-guide";
 import EmptyState from "@/components/empty-state";
 import { Modal } from "@/components/modal";
 import ProjectCard from "@/components/project-card";
@@ -44,7 +43,6 @@ export default function ProjectsView({
   const [localSearch, setLocalSearch] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const [settingsProject, setSettingsProject] = useState<Project | null>(null);
-  const [pendingDeploy, setPendingDeploy] = useState<Project | null>(null);
   const [deployingId, setDeployingId] = useState<number | null>(null);
   const [containerAction, setContainerAction] = useState<{
     projectId: number;
@@ -219,22 +217,6 @@ export default function ProjectsView({
   };
 
   const closeAddModal = useCallback(() => setAddOpen(false), []);
-  const closeDeployModal = useCallback(() => setPendingDeploy(null), []);
-
-  const requestDeploy = useCallback(
-    (project: Project) => {
-      if (deployingId || activeByProject[project.id]) return;
-      setPendingDeploy(project);
-    },
-    [activeByProject, deployingId],
-  );
-
-  const confirmDeploy = async () => {
-    if (!pendingDeploy) return;
-    const project = pendingDeploy;
-    setPendingDeploy(null);
-    await deploy(project);
-  };
 
   const handleRestartProject = useCallback(
     async (project: Project) => {
@@ -290,10 +272,17 @@ export default function ProjectsView({
     [activeByProject, containerAction, loadProjects, pushToast],
   );
 
-  const handleProjectCreated = useCallback((project: Project) => {
-    setProjects((current) => [project, ...current]);
-    setError(null);
-  }, []);
+  const handleProjectCreated = useCallback(
+    (project: Project, deployment?: Deployment | null) => {
+      setProjects((current) => [project, ...current]);
+      setError(null);
+      if (deployment) {
+        setActiveByProject((current) => ({ ...current, [project.id]: deployment }));
+        onOpenLogs(deployment);
+      }
+    },
+    [onOpenLogs],
+  );
 
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -552,7 +541,7 @@ export default function ProjectsView({
               selectMode={selectMode}
               selected={selectedSet.has(project.id)}
               onToggleSelect={toggleSelectProject}
-              onDeploy={requestDeploy}
+              onDeploy={(target) => void deploy(target)}
               onRestart={(target) => void handleRestartProject(target)}
               onStop={(target) => void handleStopProject(target)}
               onOpenLogs={(target) => void openLogsForProject(target)}
@@ -677,50 +666,6 @@ export default function ProjectsView({
             )}
           </button>
         </div>
-      </Modal>
-
-      <Modal
-        open={pendingDeploy !== null}
-        onClose={closeDeployModal}
-        labelledBy="predeploy-dockerfile-title"
-        className="max-w-[520px] overflow-hidden rounded-lg border border-line bg-panel shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
-      >
-        {pendingDeploy ? (
-          <div>
-            <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
-              <div className="min-w-0">
-                <h2 id="predeploy-dockerfile-title" className="truncate text-[14px] font-semibold tracking-tight text-fg">
-                  Deploy {pendingDeploy.name}
-                </h2>
-                <p className="mt-0.5 truncate font-mono text-[11.5px] text-dim">
-                  {pendingDeploy.branch}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={closeDeployModal}
-                className="icon-btn h-7 w-7 shrink-0"
-                aria-label="Close"
-              >
-                <X className="h-3.5 w-3.5" strokeWidth={1.75} />
-              </button>
-            </div>
-
-            <div className="px-5 py-4">
-              <DockerfileGuide />
-            </div>
-
-            <div className="flex flex-col-reverse gap-2 border-t border-line bg-chrome px-5 py-3.5 sm:flex-row sm:items-center sm:justify-end">
-              <button type="button" onClick={closeDeployModal} className="btn-secondary">
-                Cancel
-              </button>
-              <button type="button" onClick={() => void confirmDeploy()} className="btn-primary">
-                <Rocket className="h-[15px] w-[15px]" strokeWidth={1.75} />
-                Deploy now
-              </button>
-            </div>
-          </div>
-        ) : null}
       </Modal>
     </div>
   );
