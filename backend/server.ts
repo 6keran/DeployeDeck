@@ -153,10 +153,10 @@ db.exec(`
   );
 
   CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT 'admin',
+    role TEXT NOT NULL DEFAULT 'user',
     created_at TEXT NOT NULL
   );
 
@@ -282,11 +282,12 @@ const AUTH_TOKEN_TTL_SECONDS = Math.max(
 const AUTH_SECRET_FILE = path.join(DATA_DIR, "auth-secret.txt");
 const ADMIN_ID = (process.env.ADMIN_ID || process.env.ADMIN_USERNAME || "").trim();
 const ADMIN_PASSWORD_ENV = (process.env.ADMIN_PASSWORD || "").trim();
+const REGISTRATION_CODE = (process.env.REGISTRATION_CODE || "").trim();
 const AUTH_CONFIGURED = Boolean(ADMIN_ID && ADMIN_PASSWORD_ENV);
 
 if (!AUTH_CONFIGURED) {
   console.warn(
-    "[auth] ADMIN_ID and/or ADMIN_PASSWORD are not set in .env — all login attempts will be rejected until configured.",
+    "[auth] ADMIN_ID and/or ADMIN_PASSWORD are not set in .env — env admin login will be disabled until configured.",
   );
 }
 
@@ -308,10 +309,31 @@ function loadOrCreateJwtSecret(): string {
 const AUTH_JWT_SECRET = loadOrCreateJwtSecret();
 
 interface AuthUser {
-  id: number;
+  id: number | string;
   username: string;
   role: string;
   createdAt: string;
+}
+
+const USERS_ID_IS_INTEGER = (() => {
+  const cols = db.prepare("PRAGMA table_info(users)").all() as Array<{ name: string; type: string }>;
+  const idCol = cols.find((col) => col.name === "id");
+  return Boolean(idCol && /int/i.test(idCol.type || ""));
+})();
+
+function githubConnectionUserId(user?: AuthUser | null): number {
+  if (!user) return 0;
+  if (typeof user.id === "number") return user.id;
+  const parsed = Number(user.id);
+  if (Number.isSafeInteger(parsed)) return parsed;
+  const digest = crypto.createHash("sha256").update(String(user.id)).digest().readInt32BE(0);
+  return Math.abs(digest) || 1;
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `scrypt:${salt}:${derived}`;
 }
 
 function timingSafeTextEqual(a: string, b: string): boolean {
@@ -374,7 +396,7 @@ function base64UrlDecode(input: string): string {
   return Buffer.from(base64, "base64").toString("utf8");
 }
 
-function signJwt(payload: { sub: number; username: string; role: string }): string {
+function signJwt(payload: { sub: number | string; username: string; role: string }): string {
   const nowSec = Math.floor(Date.now() / 1000);
   const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
   const body = base64UrlEncode(
@@ -390,7 +412,7 @@ function signJwt(payload: { sub: number; username: string; role: string }): stri
   return `${header}.${body}.${sig}`;
 }
 
-function verifyJwt(token: string): { sub: number; username: string; role: string } | null {
+function verifyJwt(token: string): { sub: number | string; username: string; role: string } | null {
   try {
     const parts = token.split(".");
     if (parts.length !== 3) return null;
@@ -404,7 +426,7 @@ function verifyJwt(token: string): { sub: number; username: string; role: string
       return null;
     }
     const parsed = JSON.parse(base64UrlDecode(body)) as {
-      sub?: number;
+      sub?: number | string;
       username?: string;
       role?: string;
       exp?: number;
@@ -412,16 +434,16 @@ function verifyJwt(token: string): { sub: number; username: string; role: string
     if (
       parsed.sub === undefined ||
       parsed.sub === null ||
-      !Number.isFinite(Number(parsed.sub)) ||
+      String(parsed.sub).length === 0 ||
       !parsed.exp ||
       parsed.exp <= Math.floor(Date.now() / 1000)
     ) {
       return null;
     }
     return {
-      sub: Number(parsed.sub),
+      sub: typeof parsed.sub === "number" ? parsed.sub : String(parsed.sub),
       username: String(parsed.username || ""),
-      role: String(parsed.role || "admin"),
+      role: String(parsed.role || "user"),
     };
   } catch {
     return null;
@@ -431,29 +453,39 @@ function verifyJwt(token: string): { sub: number; username: string; role: string
 function getAuthenticatedUserFromAuthHeader(
   authHeader: string | undefined,
 ): AuthUser | null {
-  if (!AUTH_CONFIGURED || !authHeader || !authHeader.toLowerCase().startsWith("bearer ")) {
+  if (!authHeader || !authHeader.toLowerCase().startsWith("bearer ")) {
     return null;
   }
   const token = authHeader.slice(7).trim();
   if (!token) return null;
   const claims = verifyJwt(token);
   if (!claims) return null;
-  if (claims.sub !== 0 || !timingSafeTextEqual(claims.username, ADMIN_ID)) {
+  if (claims.sub === 0 || claims.sub === "0") {
+    if (!AUTH_CONFIGURED || !timingSafeTextEqual(claims.username, ADMIN_ID)) {
+      return null;
+    }
+    return {
+      id: 0,
+      username: ADMIN_ID,
+      role: claims.role || "admin",
+      createdAt: new Date(0).toISOString(),
+    };
+  }
+
+  const row = db
+    .prepare("SELECT id, username, role, created_at AS createdAt FROM users WHERE id = ?")
+    .get(claims.sub) as AuthUser | undefined;
+  if (!row || row.username.toLowerCase() !== claims.username.toLowerCase()) {
     return null;
   }
-  return {
-    id: 0,
-    username: ADMIN_ID,
-    role: claims.role || "admin",
-    createdAt: new Date(0).toISOString(),
-  };
+  return row;
 }
 
 app.use("/api", (req: Request & { authUser?: AuthUser }, res, next) => {
   if (
     req.method === "OPTIONS" ||
     req.path === "/health" ||
-    (req.method === "POST" && req.path === "/auth/login") ||
+    (req.method === "POST" && (req.path === "/auth/login" || req.path === "/auth/register")) ||
     req.path === "/github/callback" ||
     req.path.startsWith("/webhooks/") ||
     req.path === "/analytics/collect"
@@ -3185,15 +3217,80 @@ app.post(
 );
 
 app.post(
-  "/api/auth/login",
+  "/api/auth/register",
   asyncHandler(async (req, res) => {
-    if (!AUTH_CONFIGURED) {
+    const body = req.body as Record<string, unknown>;
+    const username = String(body.username ?? body.id ?? "").trim().toLowerCase();
+    const password = String(body.password ?? "");
+    const inviteCode = String(body.inviteCode ?? "").trim();
+
+    if (REGISTRATION_CODE) {
+      if (!inviteCode || !timingSafeTextEqual(inviteCode, REGISTRATION_CODE)) {
+        throw new HttpError(403, "Invalid or missing registration invite code.");
+      }
+    }
+
+    if (!/^[a-z0-9_-]{3,32}$/.test(username)) {
       throw new HttpError(
-        503,
-        "Authentication is not configured. Set ADMIN_ID and ADMIN_PASSWORD in backend .env.",
+        400,
+        "Username must be 3–32 characters using letters, numbers, underscores, or hyphens.",
       );
     }
 
+    if (password.length < 6 || password.length > 256) {
+      throw new HttpError(400, "Password must be between 6 and 256 characters.");
+    }
+
+    if (ADMIN_ID && username === ADMIN_ID.trim().toLowerCase()) {
+      throw new HttpError(409, "Username already taken.");
+    }
+
+    const existing = db
+      .prepare("SELECT id FROM users WHERE LOWER(username) = LOWER(?)")
+      .get(username);
+    if (existing) {
+      throw new HttpError(409, "Username already taken.");
+    }
+
+    const passwordHash = hashPassword(password);
+    const createdAt = nowIso();
+    let createdUser: AuthUser;
+
+    if (USERS_ID_IS_INTEGER) {
+      const result = db
+        .prepare(
+          "INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, 'user', ?)",
+        )
+        .run(username, passwordHash, createdAt);
+      createdUser = db
+        .prepare("SELECT id, username, role, created_at AS createdAt FROM users WHERE id = ?")
+        .get(Number(result.lastInsertRowid)) as AuthUser;
+    } else {
+      const userId = crypto.randomUUID();
+      db.prepare(
+        "INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?, ?, ?, 'user', ?)",
+      ).run(userId, username, passwordHash, createdAt);
+      createdUser = db
+        .prepare("SELECT id, username, role, created_at AS createdAt FROM users WHERE id = ?")
+        .get(userId) as AuthUser;
+    }
+
+    const token = signJwt({
+      sub: createdUser.id,
+      username: createdUser.username,
+      role: createdUser.role,
+    });
+    res.status(201).json({
+      token,
+      expiresIn: AUTH_TOKEN_TTL_SECONDS,
+      user: createdUser,
+    });
+  }),
+);
+
+app.post(
+  "/api/auth/login",
+  asyncHandler(async (req, res) => {
     const body = req.body as Record<string, unknown>;
     const submittedId = String(body.id ?? body.username ?? "").trim();
     const password = String(body.password ?? "");
@@ -3202,7 +3299,26 @@ app.post(
       throw new HttpError(400, "Enter both ID and password.");
     }
 
-    const user = authenticateEnvAdmin(submittedId, password);
+    let user: AuthUser | null = authenticateEnvAdmin(submittedId, password);
+
+    if (!user) {
+      const lookup = submittedId.toLowerCase();
+      const row = db
+        .prepare(
+          "SELECT id, username, password_hash AS passwordHash, role, created_at AS createdAt FROM users WHERE LOWER(username) = LOWER(?)",
+        )
+        .get(lookup) as (AuthUser & { passwordHash: string }) | undefined;
+
+      if (row && verifyPassword(password, row.passwordHash)) {
+        user = {
+          id: row.id,
+          username: row.username,
+          role: row.role,
+          createdAt: row.createdAt,
+        };
+      }
+    }
+
     if (!user) {
       throw new HttpError(401, "Invalid ID or password.");
     }
@@ -3302,7 +3418,7 @@ function createGitHubOAuthAuthorizeUrl(req: Request & { authUser?: AuthUser }): 
 
   pruneGitHubOAuthStates();
   const state = crypto.randomBytes(24).toString("hex");
-  const userId = req.authUser?.id ?? 0;
+  const userId = githubConnectionUserId(req.authUser);
   const redirectOrigin = resolveGitHubFrontendRedirectOrigin(req);
   githubOAuthStates.set(state, {
     userId,
@@ -3441,7 +3557,7 @@ app.get(
 );
 
 app.get("/api/github/status", (req: Request & { authUser?: AuthUser }, res) => {
-  const conn = getGitHubConnection(req.authUser?.id);
+  const conn = getGitHubConnection(githubConnectionUserId(req.authUser));
   const oauthConfigured = Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET);
   if (!conn) {
     res.json({ connected: false, oauthConfigured });
@@ -3456,7 +3572,7 @@ app.get("/api/github/status", (req: Request & { authUser?: AuthUser }, res) => {
 });
 
 app.post("/api/github/disconnect", (req: Request & { authUser?: AuthUser }, res) => {
-  const userId = req.authUser?.id ?? 0;
+  const userId = githubConnectionUserId(req.authUser);
   const result = db.prepare("DELETE FROM github_connections WHERE user_id = ?").run(userId);
   if (result.changes === 0) {
     db.prepare("DELETE FROM github_connections").run();
@@ -3468,7 +3584,7 @@ app.post("/api/github/disconnect", (req: Request & { authUser?: AuthUser }, res)
 app.get(
   "/api/github/repos",
   asyncHandler(async (req: Request & { authUser?: AuthUser }, res) => {
-    const conn = getGitHubConnection(req.authUser?.id);
+    const conn = getGitHubConnection(githubConnectionUserId(req.authUser));
     if (!conn?.accessToken) {
       throw new HttpError(400, "GitHub account is not connected.");
     }
@@ -3849,7 +3965,7 @@ app.post(
       throw new HttpError(400, "Project repository URL must be a GitHub URL.");
     }
 
-    const conn = getGitHubConnection(req.authUser?.id);
+    const conn = getGitHubConnection(githubConnectionUserId(req.authUser));
     if (!conn) {
       throw new HttpError(
         400,

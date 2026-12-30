@@ -69,7 +69,7 @@ export interface Project {
 }
 
 export interface AuthUser {
-  id: number;
+  id: number | string;
   username: string;
   role: string;
   createdAt: string;

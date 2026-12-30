@@ -148,7 +148,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   if (!response.ok) {
-    if (response.status === 401 && path !== "/api/auth/login") {
+    if (
+      response.status === 401 &&
+      path !== "/api/auth/login" &&
+      path !== "/api/auth/register"
+    ) {
       memoryAuthToken = null;
       unauthorizedHandler?.();
     }
@@ -180,6 +184,12 @@ export const api = {
     request<{ token: string; expiresIn: number; user: AuthUser }>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({ id: input.id, username: input.id, password: input.password }),
+    }),
+
+  register: (input: { username: string; password: string; inviteCode?: string }) =>
+    request<{ token: string; expiresIn: number; user: AuthUser }>("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify(input),
     }),
 
   logout: (tokenOverride?: string) =>

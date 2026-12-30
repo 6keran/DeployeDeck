@@ -20,6 +20,7 @@ interface AuthContextValue {
   token: string | null;
   user: AuthUser | null;
   login: (id: string, password: string) => Promise<void>;
+  register: (username: string, password: string, inviteCode?: string) => Promise<void>;
   logout: () => Promise<void>;
   clearSession: () => void;
 }
@@ -28,6 +29,7 @@ const AuthContext = createContext<AuthContextValue>({
   token: null,
   user: null,
   login: async () => undefined,
+  register: async () => undefined,
   logout: async () => undefined,
   clearSession: () => undefined,
 });
@@ -61,6 +63,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(response.user);
   }, []);
 
+  const register = useCallback(
+    async (username: string, password: string, inviteCode?: string) => {
+      const response = await api.register({ username, password, inviteCode });
+      setApiAuthToken(response.token);
+      setToken(response.token);
+      setUser(response.user);
+    },
+    [],
+  );
+
   const logout = useCallback(async () => {
     const activeToken = token;
     clearSession();
@@ -74,10 +86,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       token,
       user,
       login,
+      register,
       logout,
       clearSession,
     }),
-    [token, user, login, logout, clearSession],
+    [token, user, login, register, logout, clearSession],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
