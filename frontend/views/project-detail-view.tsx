@@ -277,7 +277,7 @@ export default function ProjectDetailView({
     if (rollingBackId) return;
     setRollingBackId(dep.id);
     try {
-      const res = await api.rollbackDeployment(dep.id);
+      const res = await api.rollbackProjectDeployment(project.id, dep.id);
       pushToast({ type: "success", title: "Rollback complete", message: res.message });
       await Promise.all([loadOverview(), loadDeployments()]);
       setPreviewTick((t) => t + 1);
@@ -914,7 +914,7 @@ export default function ProjectDetailView({
         open={confirmDeleteDep !== null}
         onClose={() => setConfirmDeleteDep(null)}
         labelledBy="delete-deployment-title"
-        className="max-w-[460px] overflow-hidden rounded-xl border border-danger/30 bg-[#0c0d10] shadow-[0_30px_100px_rgba(0,0,0,0.75)]"
+        className="max-w-[460px] overflow-hidden rounded-lg border border-red-500/25 bg-panel shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
       >
         {confirmDeleteDep ? (
           <div className="space-y-4 p-5">

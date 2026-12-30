@@ -10,18 +10,20 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        canvas: "#090A0C",
-        panel: "#0D0F12",
-        raised: "#121418",
-        line: "#22242A",
-        "line-strong": "#30333B",
-        fg: "#F2F3F5",
-        muted: "#A6A8B3",
-        dim: "#747681",
-        accent: "#A3E635",
-        danger: "#F87171",
-        warn: "#FBBF24",
-        info: "#93C5FD",
+        canvas: "#09090b",
+        chrome: "#0c0c0e",
+        panel: "#111114",
+        raised: "#16161a",
+        line: "#27272a",
+        "line-strong": "#3f3f46",
+        fg: "#fafafa",
+        muted: "#a1a1aa",
+        dim: "#71717a",
+        accent: "#fafafa",
+        live: "#22c55e",
+        danger: "#ef4444",
+        warn: "#eab308",
+        info: "#a1a1aa",
       },
       fontFamily: {
         sans: [
@@ -35,7 +37,8 @@ const config: Config = {
         mono: [
           "var(--font-geist-mono)",
           "JetBrains Mono",
-          "Cascadia Code",
+          "Fira Code",
+          "ui-monospace",
           "SFMono-Regular",
           "Menlo",
           "Consolas",
@@ -53,8 +56,8 @@ const config: Config = {
         },
       },
       animation: {
-        "toast-in": "toast-in 180ms cubic-bezier(0.22, 1, 0.36, 1)",
-        "soft-pulse": "soft-pulse 2s ease-in-out infinite",
+        "toast-in": "toast-in 160ms cubic-bezier(0.22, 1, 0.36, 1)",
+        "soft-pulse": "soft-pulse 1.8s ease-in-out infinite",
       },
     },
   },

@@ -135,21 +135,24 @@ export default function NotificationBell() {
         aria-expanded={open}
         aria-haspopup="true"
       >
-        {open ? <BellRing className="h-4 w-4" /> : <Bell className="h-4 w-4" />}
+        {open ? (
+          <span className="sr-only">Close</span>
+        ) : null}
+        {open ? <BellRing className="h-[15px] w-[15px]" strokeWidth={1.75} /> : <Bell className="h-[15px] w-[15px]" strokeWidth={1.75} />}
         {unread > 0 ? (
-          <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[9px] font-semibold leading-none text-[#0d1403]">
+          <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-[#fafafa] px-1 text-[9px] font-semibold leading-none text-[#09090b] tabular-nums">
             {unread > 9 ? "9+" : unread}
           </span>
         ) : null}
       </button>
 
       {open ? (
-        <div className="absolute right-0 top-10 z-50 w-[min(92vw,380px)] overflow-hidden rounded-lg border border-line bg-[#0c0d10] shadow-[0_24px_70px_rgba(0,0,0,0.65)]">
-          <div className="flex items-center justify-between border-b border-line px-4 py-3">
+        <div className="absolute right-0 top-10 z-50 w-[min(92vw,380px)] overflow-hidden rounded-lg border border-line bg-panel shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+          <div className="flex items-center justify-between border-b border-line bg-chrome px-4 py-3">
             <div className="flex items-center gap-2">
               <p className="text-[12.5px] font-medium text-fg">Notifications</p>
               {unread > 0 ? (
-                <span className="rounded-full bg-accent/10 px-1.5 py-px font-mono text-[10px] text-accent">
+                <span className="rounded-md bg-raised px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-fg">
                   {unread}
                 </span>
               ) : null}
@@ -158,7 +161,7 @@ export default function NotificationBell() {
               type="button"
               onClick={markAllRead}
               disabled={unread === 0 || marking}
-              className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[10.5px] font-medium text-dim transition hover:bg-white/[0.05] hover:text-fg disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[11px] font-medium text-dim transition-colors duration-150 hover:bg-raised hover:text-fg disabled:opacity-40"
             >
               {marking ? (
                 <Loader2 className="h-3 w-3 animate-spin" />

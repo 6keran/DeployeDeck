@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type ChangeEvent } from "react";
-import { Eye, EyeOff, KeyRound, Plus, Trash2, Upload } from "lucide-react";
+import { ClipboardPaste, Eye, EyeOff, KeyRound, Plus, Trash2, Upload } from "lucide-react";
 import type { EnvVar } from "@/lib/types";
 
 export interface EnvVarDraft {
@@ -130,6 +130,8 @@ export default function EnvVarsEditor({
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [importNote, setImportNote] = useState<string | null>(null);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkText, setBulkText] = useState("");
 
   const allRevealed = rows.length > 0 && rows.every((row) => row.revealed);
 
@@ -151,6 +153,44 @@ export default function EnvVarsEditor({
     onChange(rows.map((row) => ({ ...row, revealed: nextRevealed })));
   };
 
+  const mergeParsedVars = (parsed: EnvVar[], sourceLabel: string) => {
+    if (parsed.length === 0) {
+      setImportNote(`No valid KEY=VALUE entries found in ${sourceLabel}.`);
+      return;
+    }
+
+    const next = rows.filter((row) => row.key.trim() !== "" || row.value !== "");
+    const indexByKey = new Map<string, number>();
+    next.forEach((row, index) => {
+      const normalizedKey = row.key.trim();
+      if (normalizedKey) indexByKey.set(normalizedKey, index);
+    });
+
+    for (const entry of parsed) {
+      const existingIndex = indexByKey.get(entry.key);
+      if (existingIndex !== undefined) {
+        next[existingIndex] = { ...next[existingIndex], value: entry.value };
+      } else {
+        indexByKey.set(entry.key, next.length);
+        next.push(createEnvVarDraft(entry.key, entry.value, false));
+      }
+    }
+
+    onChange(next);
+    setImportNote(
+      `Loaded ${parsed.length} variable${parsed.length === 1 ? "" : "s"} from ${sourceLabel}.`,
+    );
+  };
+
+  const handleBulkApply = () => {
+    const parsed = parseDotEnv(bulkText);
+    mergeParsedVars(parsed, "pasted text");
+    if (parsed.length > 0) {
+      setBulkText("");
+      setBulkOpen(false);
+    }
+  };
+
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -158,33 +198,7 @@ export default function EnvVarsEditor({
 
     try {
       const text = await file.text();
-      const parsed = parseDotEnv(text);
-      if (parsed.length === 0) {
-        setImportNote(`No valid KEY=VALUE entries found in ${file.name}.`);
-        return;
-      }
-
-      const next = rows.filter((row) => row.key.trim() !== "" || row.value !== "");
-      const indexByKey = new Map<string, number>();
-      next.forEach((row, index) => {
-        const normalizedKey = row.key.trim();
-        if (normalizedKey) indexByKey.set(normalizedKey, index);
-      });
-
-      for (const entry of parsed) {
-        const existingIndex = indexByKey.get(entry.key);
-        if (existingIndex !== undefined) {
-          next[existingIndex] = { ...next[existingIndex], value: entry.value };
-        } else {
-          indexByKey.set(entry.key, next.length);
-          next.push(createEnvVarDraft(entry.key, entry.value, false));
-        }
-      }
-
-      onChange(next);
-      setImportNote(
-        `Loaded ${parsed.length} variable${parsed.length === 1 ? "" : "s"} from ${file.name}.`,
-      );
+      mergeParsedVars(parseDotEnv(text), file.name);
     } catch {
       setImportNote(`Could not read ${file.name}.`);
     }
@@ -227,11 +241,21 @@ export default function EnvVarsEditor({
           />
           <button
             type="button"
+            onClick={() => setBulkOpen((v) => !v)}
+            disabled={disabled}
+            className={`btn-secondary h-7 px-2.5 text-[11px] ${bulkOpen ? "border-[#fafafa]" : ""}`}
+          >
+            <ClipboardPaste className="h-3 w-3" strokeWidth={1.75} />
+            Bulk Paste .env
+          </button>
+
+          <button
+            type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={disabled}
             className="btn-secondary h-7 px-2.5 text-[11px]"
           >
-            <Upload className="h-3 w-3" />
+            <Upload className="h-3 w-3" strokeWidth={1.75} />
             Attach .env file
           </button>
 
@@ -241,24 +265,62 @@ export default function EnvVarsEditor({
             disabled={disabled}
             className="btn-secondary h-7 px-2.5 text-[11px]"
           >
-            <Plus className="h-3 w-3" />
+            <Plus className="h-3 w-3" strokeWidth={1.75} />
             Add variable
           </button>
         </div>
       </div>
 
+      {bulkOpen ? (
+        <div className="space-y-2 rounded-md border border-line bg-canvas p-3">
+          <p className="text-[11px] text-muted">
+            Paste <code className="font-mono text-fg">KEY=VALUE</code> lines below. Existing keys
+            will be updated cleanly; comments and blank lines are ignored.
+          </p>
+          <textarea
+            rows={5}
+            value={bulkText}
+            onChange={(e) => setBulkText(e.target.value)}
+            disabled={disabled}
+            placeholder={"PORT=3000\nDATABASE_URL=postgres://...\n# comment ignored"}
+            spellCheck={false}
+            className="input-field min-h-[104px] bg-[#050507] py-2 font-mono text-[12px] leading-[1.6]"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setBulkOpen(false);
+                setBulkText("");
+              }}
+              className="btn-ghost h-7 px-2 text-[11px]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleBulkApply}
+              disabled={!bulkText.trim() || disabled}
+              className="btn-primary h-7 px-3 text-[11px]"
+            >
+              Parse &amp; Merge
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {importNote ? (
-        <p className="text-[10.5px] text-accent">{importNote}</p>
+        <p className="text-[11px] text-[#22c55e]">{importNote}</p>
       ) : null}
 
       {rows.length === 0 ? (
-        <div className="rounded-md border border-dashed border-line bg-[#0a0b0d] px-3 py-3 text-[11px] text-dim">
-          No environment variables configured. Add key-value pairs or attach a local{" "}
-          <code className="font-mono text-muted">.env</code> file.
+        <div className="rounded-md border border-dashed border-line bg-canvas px-3 py-3 text-[11px] text-dim">
+          No environment variables configured. Add key-value pairs, paste raw{" "}
+          <code className="font-mono text-muted">.env</code> text, or attach a file.
         </div>
       ) : (
         <div
-          className={`space-y-2 rounded-md border border-line bg-[#0a0b0d] p-2.5 ${
+          className={`space-y-2 rounded-md border border-line bg-canvas p-2.5 ${
             compact ? "max-h-60 overflow-y-auto" : ""
           }`}
         >

@@ -20,6 +20,7 @@ import type {
   RuntimeLogsResponse,
   ServerStats,
   SettingsResponse,
+  SystemMetrics,
   UpdateProjectPayload,
 } from "./types";
 
@@ -210,6 +211,14 @@ export const api = {
 
   getStats: () => request<ServerStats>("/api/stats"),
 
+  getSystemMetrics: () => request<SystemMetrics>("/api/system/metrics"),
+
+  pruneDockerSystem: () =>
+    request<{ ok: boolean; reclaimedSpace: string; output: string; message: string }>(
+      "/api/system/docker-prune",
+      { method: "POST" },
+    ),
+
   getProjects: () => request<Project[]>("/api/projects"),
 
   createProject: (input: CreateProjectPayload) =>
@@ -263,6 +272,16 @@ export const api = {
 
   projectContainerAction: (id: number, action: "start" | "stop" | "restart") =>
     request<{ ok: boolean; message: string }>(`/api/projects/${id}/container/${action}`, {
+      method: "POST",
+    }),
+
+  restartProject: (id: number) =>
+    request<{ ok: boolean; message: string }>(`/api/projects/${id}/restart`, {
+      method: "POST",
+    }),
+
+  stopProject: (id: number) =>
+    request<{ ok: boolean; message: string }>(`/api/projects/${id}/stop`, {
       method: "POST",
     }),
 
@@ -327,6 +346,12 @@ export const api = {
   rollbackDeployment: (id: number) =>
     request<{ ok: boolean; deployment: Deployment; message: string }>(
       `/api/deployments/${id}/rollback`,
+      { method: "POST" },
+    ),
+
+  rollbackProjectDeployment: (projectId: number, deploymentId: number) =>
+    request<{ ok: boolean; deployment: Deployment; message: string }>(
+      `/api/projects/${projectId}/deployments/${deploymentId}/rollback`,
       { method: "POST" },
     ),
 

@@ -252,7 +252,7 @@ export default function AddProjectModal({
       open={open}
       onClose={onClose}
       labelledBy="add-project-title"
-      className="max-w-[640px] overflow-hidden rounded-xl border border-line bg-[#0c0d10] shadow-[0_30px_100px_rgba(0,0,0,0.7)]"
+      className="max-w-[640px] overflow-hidden rounded-lg border border-line bg-panel shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
     >
       <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
         <div className="flex items-center gap-3">
@@ -324,7 +324,7 @@ export default function AddProjectModal({
               Checking GitHub connection…
             </div>
           ) : !ghStatus?.connected ? (
-            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-line bg-[#08090c] px-6 py-10 text-center">
+            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-line bg-canvas px-6 py-10 text-center">
               <span className="grid h-11 w-11 place-items-center rounded-xl border border-line bg-panel text-fg">
                 <Github className="h-5 w-5" />
               </span>

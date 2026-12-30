@@ -227,6 +227,7 @@ ensureColumn("projects", "slug", "TEXT");
 ensureColumn("projects", "public_url", "TEXT");
 ensureColumn("projects", "custom_domain", "TEXT");
 ensureColumn("projects", "auto_deploy", "INTEGER NOT NULL DEFAULT 1");
+ensureColumn("projects", "volumes_json", "TEXT NOT NULL DEFAULT '[]'");
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_slug ON projects(slug);");
 db.exec(
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_custom_domain ON projects(custom_domain COLLATE NOCASE) WHERE custom_domain IS NOT NULL AND custom_domain != '';",
@@ -506,6 +507,11 @@ app.use("/api", (req: Request & { authUser?: AuthUser }, res, next) => {
 type LogLevel = "info" | "stdout" | "stderr" | "success" | "error" | "warning";
 type LogFn = (level: LogLevel, message: string) => void;
 
+export interface VolumeMount {
+  hostPath: string;
+  containerPath: string;
+}
+
 interface ProjectRecord {
   id: number;
   name: string;
@@ -520,6 +526,7 @@ interface ProjectRecord {
   restartPolicy: string;
   useBuildCache: boolean;
   autoDeploy: boolean;
+  volumes: VolumeMount[];
   webhookSecret: string | null;
   framework: string | null;
   detectedFramework: string | null;
@@ -641,6 +648,7 @@ interface CreateProjectInput {
   restartPolicy: string;
   useBuildCache: boolean;
   autoDeploy: boolean;
+  volumes: VolumeMount[];
   webhookSecret: string;
   healthCheckPath: string;
   healthCheckTimeout: number;
@@ -954,6 +962,7 @@ const PROJECT_SELECT = `
     p.restart_policy AS restartPolicy,
     p.use_build_cache AS useBuildCacheRaw,
     p.auto_deploy AS autoDeployRaw,
+    p.volumes_json AS volumesJsonRaw,
     p.webhook_secret AS webhookSecret,
     p.framework,
     p.detected_framework AS detectedFramework,
@@ -976,13 +985,73 @@ const PROJECT_SELECT = `
   LEFT JOIN deployments d ON d.id = p.current_deployment_id
 `;
 
-interface RawProjectRow extends Omit<ProjectRecord, "useBuildCache" | "autoDeploy"> {
+function parseVolumesJson(raw: string | null | undefined): VolumeMount[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is VolumeMount =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          typeof (item as VolumeMount).hostPath === "string" &&
+          typeof (item as VolumeMount).containerPath === "string",
+      )
+      .map((item) => ({
+        hostPath: item.hostPath.trim(),
+        containerPath: item.containerPath.trim(),
+      }))
+      .filter((item) => item.hostPath.length > 0 && item.containerPath.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function normalizeVolumeMounts(raw: unknown): VolumeMount[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new HttpError(400, "Volumes must be an array of { hostPath, containerPath } entries.");
+  }
+  const seenContainerPaths = new Set<string>();
+  const normalized: VolumeMount[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") {
+      throw new HttpError(400, "Each volume mount must have hostPath and containerPath.");
+    }
+    const row = item as Record<string, unknown>;
+    const hostPath = String(row.hostPath ?? "").trim();
+    const containerPath = String(row.containerPath ?? "").trim();
+    if (!hostPath && !containerPath) continue;
+    if (!hostPath || !containerPath) {
+      throw new HttpError(400, "Both hostPath and containerPath are required for each volume mount.");
+    }
+    if (/[\r\n\0:]/.test(hostPath) || /[\r\n\0:]/.test(containerPath)) {
+      throw new HttpError(400, "Volume paths cannot contain ':', newlines, or null characters.");
+    }
+    if (!containerPath.startsWith("/")) {
+      throw new HttpError(
+        400,
+        `Container path "${containerPath}" must be an absolute path (e.g. /app/data).`,
+      );
+    }
+    if (seenContainerPaths.has(containerPath)) {
+      throw new HttpError(400, `Duplicate container volume path "${containerPath}".`);
+    }
+    seenContainerPaths.add(containerPath);
+    normalized.push({ hostPath, containerPath });
+  }
+  return normalized;
+}
+
+interface RawProjectRow extends Omit<ProjectRecord, "useBuildCache" | "autoDeploy" | "volumes"> {
   useBuildCacheRaw?: number | boolean | null;
   autoDeployRaw?: number | boolean | null;
+  volumesJsonRaw?: string | null;
 }
 
 function hydrateProjectRow(row: RawProjectRow): ProjectRecord {
-  const { useBuildCacheRaw, autoDeployRaw, ...rest } = row;
+  const { useBuildCacheRaw, autoDeployRaw, volumesJsonRaw, ...rest } = row;
   return {
     ...rest,
     rootDir: rest.rootDir || ".",
@@ -1017,6 +1086,7 @@ function hydrateProjectRow(row: RawProjectRow): ProjectRecord {
           : null),
     useBuildCache: useBuildCacheRaw === undefined || useBuildCacheRaw === null ? true : Boolean(useBuildCacheRaw),
     autoDeploy: autoDeployRaw === undefined || autoDeployRaw === null ? true : Boolean(autoDeployRaw),
+    volumes: parseVolumesJson(volumesJsonRaw),
   };
 }
 
@@ -2325,6 +2395,14 @@ async function startProjectContainer(options: {
     }
   }
 
+  const volumeArgs: string[] = [];
+  for (const vol of project.volumes || []) {
+    if (vol.hostPath.startsWith("/")) {
+      await fsp.mkdir(vol.hostPath, { recursive: true }).catch(() => undefined);
+    }
+    volumeArgs.push("-v", `${vol.hostPath}:${vol.containerPath}`);
+  }
+
   const containerId = await runDockerCliCapture([
     "run",
     "-d",
@@ -2342,6 +2420,7 @@ async function startProjectContainer(options: {
     `devportal.project-name=${project.name}`,
     "-p",
     `0.0.0.0:${hostPort}:${containerPort}`,
+    ...volumeArgs,
     ...defaultEnvArgs,
     "--env-file",
     envFilePath,
@@ -3139,6 +3218,7 @@ async function executeDeployment(deploymentId: number): Promise<void> {
     });
     io.emit("containers:changed");
     broadcastDeployment(deploymentId);
+    await pruneOldProjectImages(project.id, deploymentId, 3, log).catch(() => undefined);
   } catch (error) {
     const message = redactSecrets(errorMessage(error), secretValues);
     log("error", `Pipeline failed: ${message}`);
@@ -3685,6 +3765,7 @@ app.post(
     const restartPolicy = normalizeRestartPolicy(body.restartPolicy);
     const useBuildCache = body.useBuildCache === undefined ? true : Boolean(body.useBuildCache);
     const autoDeploy = body.autoDeploy === undefined ? true : Boolean(body.autoDeploy);
+    const volumes = normalizeVolumeMounts(body.volumes);
     const healthCheckPath = normalizeHealthCheckPath(body.healthCheckPath);
     const healthCheckTimeout = normalizeHealthCheckTimeout(body.healthCheckTimeout);
     const customDockerfile = normalizeCustomDockerfile(body.customDockerfile);
@@ -3724,6 +3805,7 @@ app.post(
       restartPolicy,
       useBuildCache,
       autoDeploy,
+      volumes,
       webhookSecret,
       healthCheckPath,
       healthCheckTimeout,
@@ -3736,8 +3818,8 @@ app.post(
     const result = db
       .prepare(
         `INSERT INTO projects
-          (name, repo_url, branch, test_command, docker_image, container_port, host_port, root_dir, dockerfile_path, restart_policy, use_build_cache, auto_deploy, webhook_secret, health_check_path, health_check_timeout, custom_dockerfile, slug, public_url, custom_domain, image_base, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (name, repo_url, branch, test_command, docker_image, container_port, host_port, root_dir, dockerfile_path, restart_policy, use_build_cache, auto_deploy, volumes_json, webhook_secret, health_check_path, health_check_timeout, custom_dockerfile, slug, public_url, custom_domain, image_base, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
@@ -3752,6 +3834,7 @@ app.post(
         input.restartPolicy,
         input.useBuildCache ? 1 : 0,
         input.autoDeploy ? 1 : 0,
+        JSON.stringify(input.volumes),
         input.webhookSecret,
         input.healthCheckPath,
         input.healthCheckTimeout,
@@ -3840,6 +3923,10 @@ app.patch(
       body.autoDeploy !== undefined
         ? Boolean(body.autoDeploy)
         : current.autoDeploy;
+    const volumes =
+      body.volumes !== undefined
+        ? normalizeVolumeMounts(body.volumes)
+        : current.volumes;
     const healthCheckPath =
       body.healthCheckPath !== undefined
         ? normalizeHealthCheckPath(body.healthCheckPath)
@@ -3872,7 +3959,7 @@ app.patch(
       `UPDATE projects
        SET name = ?, branch = ?, root_dir = ?, dockerfile_path = ?,
            container_port = ?, host_port = ?, test_command = ?, docker_image = ?,
-           restart_policy = ?, use_build_cache = ?, auto_deploy = ?, health_check_path = ?, health_check_timeout = ?, custom_dockerfile = ?,
+           restart_policy = ?, use_build_cache = ?, auto_deploy = ?, volumes_json = ?, health_check_path = ?, health_check_timeout = ?, custom_dockerfile = ?,
            slug = ?, public_url = ?, custom_domain = ?
        WHERE id = ?`,
     ).run(
@@ -3887,6 +3974,7 @@ app.patch(
       restartPolicy,
       useBuildCache ? 1 : 0,
       autoDeploy ? 1 : 0,
+      JSON.stringify(volumes),
       healthCheckPath,
       healthCheckTimeout,
       customDockerfile,
@@ -4371,56 +4459,80 @@ app.get(
   }),
 );
 
+async function executeProjectContainerAction(
+  id: number,
+  action: "start" | "stop" | "restart",
+): Promise<{ ok: boolean; message: string }> {
+  await requireDocker();
+  const project = getProjectOrThrow(id);
+  const currentDep = project.currentDeploymentId
+    ? getDeployment(project.currentDeploymentId)
+    : undefined;
+  const found = await findProjectContainerInfo(id, currentDep?.containerId);
+  if (!found) {
+    throw new HttpError(404, "No container exists yet for this project. Deploy first.");
+  }
+
+  const container = docker.getContainer(found.Id);
+  try {
+    if (action === "start") await container.start();
+    if (action === "stop") await container.stop({ t: 10 });
+    if (action === "restart") await container.restart({ t: 10 });
+  } catch (error) {
+    const statusCode = (error as { statusCode?: number }).statusCode;
+    if (statusCode === 304) {
+      return {
+        ok: true,
+        message: `Container is already ${action === "start" ? "running" : "stopped"}.`,
+      };
+    }
+    throw new HttpError(502, `Could not ${action} container: ${dockerErrorMessage(error)}`);
+  }
+
+  io.emit("containers:changed");
+  await runCaddySync();
+  if (action === "stop") {
+    dispatchNotificationWebhooks("container_stop", project.id, {
+      projectName: project.name,
+      branch: project.branch,
+      status: "Stopped",
+      details: "Container stopped via DeployeDeck.",
+    });
+  }
+  return {
+    ok: true,
+    message: `${project.name} container ${action === "stop" ? "stopped" : `${action}ed`}.`,
+  };
+}
+
 app.post(
   "/api/projects/:id/container/:action",
   asyncHandler(async (req, res) => {
-    await requireDocker();
     const id = parseId(req.params.id, "project id");
-    const project = getProjectOrThrow(id);
     const action = String(req.params.action || "").toLowerCase();
     if (action !== "start" && action !== "stop" && action !== "restart") {
       throw new HttpError(400, "Action must be start, stop, or restart.");
     }
+    const result = await executeProjectContainerAction(id, action);
+    res.json(result);
+  }),
+);
 
-    const currentDep = project.currentDeploymentId
-      ? getDeployment(project.currentDeploymentId)
-      : undefined;
-    const found = await findProjectContainerInfo(id, currentDep?.containerId);
-    if (!found) {
-      throw new HttpError(404, "No container exists yet for this project. Deploy first.");
-    }
+app.post(
+  "/api/projects/:id/restart",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    const result = await executeProjectContainerAction(id, "restart");
+    res.json(result);
+  }),
+);
 
-    const container = docker.getContainer(found.Id);
-    try {
-      if (action === "start") await container.start();
-      if (action === "stop") await container.stop({ t: 10 });
-      if (action === "restart") await container.restart({ t: 10 });
-    } catch (error) {
-      const statusCode = (error as { statusCode?: number }).statusCode;
-      if (statusCode === 304) {
-        res.json({
-          ok: true,
-          message: `Container is already ${action === "start" ? "running" : "stopped"}.`,
-        });
-        return;
-      }
-      throw new HttpError(502, `Could not ${action} container: ${dockerErrorMessage(error)}`);
-    }
-
-    io.emit("containers:changed");
-    await runCaddySync();
-    if (action === "stop") {
-      dispatchNotificationWebhooks("container_stop", project.id, {
-        projectName: project.name,
-        branch: project.branch,
-        status: "Stopped",
-        details: "Container stopped from Project Overview.",
-      });
-    }
-    res.json({
-      ok: true,
-      message: `${project.name} container ${action === "stop" ? "stopped" : `${action}ed`}.`,
-    });
+app.post(
+  "/api/projects/:id/stop",
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, "project id");
+    const result = await executeProjectContainerAction(id, "stop");
+    res.json(result);
   }),
 );
 
@@ -4718,106 +4830,158 @@ app.delete(
   }),
 );
 
+async function pruneOldProjectImages(
+  projectId: number,
+  currentDeploymentId: number,
+  keepCount = 3,
+  log?: LogFn,
+): Promise<void> {
+  const successful = db
+    .prepare(
+      `SELECT id, image FROM deployments
+       WHERE project_id = ? AND status = 'success' AND image IS NOT NULL AND image != ''
+       ORDER BY id DESC`,
+    )
+    .all(projectId) as Array<{ id: number; image: string }>;
+
+  if (successful.length <= keepCount) return;
+
+  const retainedImages = new Set<string>();
+  for (const dep of successful.slice(0, keepCount)) {
+    retainedImages.add(dep.image);
+  }
+  const activeDep = successful.find((d) => d.id === currentDeploymentId);
+  if (activeDep) retainedImages.add(activeDep.image);
+
+  for (const oldDep of successful.slice(keepCount)) {
+    if (retainedImages.has(oldDep.image)) continue;
+    try {
+      await docker.getImage(oldDep.image).remove({ force: false });
+      log?.("info", `Pruned older image ${oldDep.image} (keeping last ${keepCount}).`);
+    } catch {
+      // Ignore if image is already removed or in use.
+    }
+  }
+}
+
+async function executeDeploymentRollback(deploymentId: number, expectedProjectId?: number) {
+  const source = getDeploymentOrThrow(deploymentId);
+
+  if (expectedProjectId !== undefined && source.projectId !== expectedProjectId) {
+    throw new HttpError(404, "Deployment does not belong to this project.");
+  }
+  if (source.status !== "success") {
+    throw new HttpError(400, "Only a successful deployment can be rolled back.");
+  }
+  if (!source.image) {
+    throw new HttpError(400, "This deployment has no saved image tag.");
+  }
+
+  const project = getProject(source.projectId);
+  if (!project) throw new HttpError(404, "The project for this deployment no longer exists.");
+  if (isProjectDeploying(project.id)) {
+    throw new HttpError(409, "A deployment is already running for this project.");
+  }
+
+  activeProjects.add(project.id);
+
+  try {
+    await requireDocker();
+
+    try {
+      await docker.getImage(source.image).inspect();
+    } catch {
+      throw new HttpError(
+        409,
+        `Image ${source.image} no longer exists on this server. Redeploy that commit to rebuild it.`,
+      );
+    }
+
+    await stopProjectContainers(project.id);
+    db.prepare("UPDATE projects SET current_deployment_id = NULL WHERE id = ?").run(project.id);
+
+    const hostPort = await allocateHostPort(project.hostPort);
+    let containerId: string;
+
+    try {
+      containerId = await startProjectContainer({
+        project,
+        deploymentId: source.id,
+        image: source.image,
+        hostPort,
+        containerPort: project.containerPort,
+      });
+    } finally {
+      releaseHostPort(hostPort);
+    }
+
+    const updatedAt = nowIso();
+    db.prepare(
+      "UPDATE deployments SET container_id = ?, host_port = ?, error = NULL WHERE id = ?",
+    ).run(containerId, hostPort, source.id);
+    db.prepare(
+      "UPDATE projects SET current_deployment_id = ?, last_deployed_at = ? WHERE id = ?",
+    ).run(source.id, updatedAt, project.id);
+
+    createNotification(
+      "success",
+      "Rollback complete",
+      `${project.name} rolled back to deployment #${source.id} on port ${hostPort}.`,
+      source.id,
+    );
+
+    io.emit("containers:changed");
+    await runCaddySync();
+    const updated = getDeployment(source.id);
+    if (updated) io.emit("deployment:update", updated);
+
+    return {
+      ok: true,
+      deployment: updated,
+      message: `Rolled back ${project.name} to deployment #${source.id}.`,
+    };
+  } catch (error) {
+    if (error instanceof HttpError) {
+      if (error.status >= 500) {
+        createNotification(
+          "error",
+          "Rollback failed",
+          `${project.name}: ${truncate(error.message, 200)}`,
+          source.id,
+        );
+      }
+      throw error;
+    }
+
+    const message = errorMessage(error);
+    createNotification(
+      "error",
+      "Rollback failed",
+      `${project.name} rollback to #${source.id} failed: ${truncate(message, 200)}`,
+      source.id,
+    );
+    throw new HttpError(500, `Rollback failed: ${message}`);
+  } finally {
+    activeProjects.delete(project.id);
+  }
+}
+
 app.post(
   "/api/deployments/:id/rollback",
   asyncHandler(async (req, res) => {
     const id = parseId(req.params.id, "deployment id");
-    const source = getDeploymentOrThrow(id);
+    const result = await executeDeploymentRollback(id);
+    res.json(result);
+  }),
+);
 
-    if (source.status !== "success") {
-      throw new HttpError(400, "Only a successful deployment can be rolled back.");
-    }
-    if (!source.image) {
-      throw new HttpError(400, "This deployment has no saved image tag.");
-    }
-
-    const project = getProject(source.projectId);
-    if (!project) throw new HttpError(404, "The project for this deployment no longer exists.");
-    if (isProjectDeploying(project.id)) {
-      throw new HttpError(409, "A deployment is already running for this project.");
-    }
-
-    activeProjects.add(project.id);
-
-    try {
-      await requireDocker();
-
-      try {
-        await docker.getImage(source.image).inspect();
-      } catch {
-        throw new HttpError(
-          409,
-          `Image ${source.image} no longer exists on this server. Redeploy that commit to rebuild it.`,
-        );
-      }
-
-      await stopProjectContainers(project.id);
-      db.prepare("UPDATE projects SET current_deployment_id = NULL WHERE id = ?").run(project.id);
-
-      const hostPort = await allocateHostPort(project.hostPort);
-      let containerId: string;
-
-      try {
-        containerId = await startProjectContainer({
-          project,
-          deploymentId: source.id,
-          image: source.image,
-          hostPort,
-          containerPort: project.containerPort,
-        });
-      } finally {
-        releaseHostPort(hostPort);
-      }
-
-      const updatedAt = nowIso();
-      db.prepare(
-        "UPDATE deployments SET container_id = ?, host_port = ?, error = NULL WHERE id = ?",
-      ).run(containerId, hostPort, source.id);
-      db.prepare(
-        "UPDATE projects SET current_deployment_id = ?, last_deployed_at = ? WHERE id = ?",
-      ).run(source.id, updatedAt, project.id);
-
-      createNotification(
-        "success",
-        "Rollback complete",
-        `${project.name} rolled back to deployment #${source.id} on port ${hostPort}.`,
-        source.id,
-      );
-
-      io.emit("containers:changed");
-      await runCaddySync();
-      const updated = getDeployment(source.id);
-      if (updated) io.emit("deployment:update", updated);
-
-      res.json({
-        ok: true,
-        deployment: updated,
-        message: `Rolled back ${project.name} to deployment #${source.id}.`,
-      });
-    } catch (error) {
-      if (error instanceof HttpError) {
-        if (error.status >= 500) {
-          createNotification(
-            "error",
-            "Rollback failed",
-            `${project.name}: ${truncate(error.message, 200)}`,
-            source.id,
-          );
-        }
-        throw error;
-      }
-
-      const message = errorMessage(error);
-      createNotification(
-        "error",
-        "Rollback failed",
-        `${project.name} rollback to #${source.id} failed: ${truncate(message, 200)}`,
-        source.id,
-      );
-      throw new HttpError(500, `Rollback failed: ${message}`);
-    } finally {
-      activeProjects.delete(project.id);
-    }
+app.post(
+  "/api/projects/:id/deployments/:deploymentId/rollback",
+  asyncHandler(async (req, res) => {
+    const projectId = parseId(req.params.id, "project id");
+    const deploymentId = parseId(req.params.deploymentId, "deployment id");
+    const result = await executeDeploymentRollback(deploymentId, projectId);
+    res.json(result);
   }),
 );
 
@@ -5025,19 +5189,145 @@ app.get(
   }),
 );
 
+function formatBytesHuman(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let idx = 0;
+  let value = bytes;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  return `${value >= 10 || idx === 0 ? Math.round(value) : value.toFixed(1)}${units[idx]}`;
+}
+
+function parseDockerReclaimedBytes(output: string): number {
+  const matches = output.matchAll(/Total reclaimed space:\s*([\d.]+)\s*(B|kB|KB|MB|MiB|GB|GiB|TB|TiB)/gi);
+  let total = 0;
+  const multipliers: Record<string, number> = {
+    b: 1,
+    kb: 1e3,
+    kib: 1024,
+    mb: 1e6,
+    mib: 1024 ** 2,
+    gb: 1e9,
+    gib: 1024 ** 3,
+    tb: 1e12,
+    tib: 1024 ** 4,
+  };
+  for (const m of matches) {
+    const val = Number.parseFloat(m[1] || "0");
+    const unit = (m[2] || "b").toLowerCase();
+    if (Number.isFinite(val)) total += val * (multipliers[unit] || 1);
+  }
+  return total;
+}
+
+async function readRootDiskBytesFallback(): Promise<{
+  diskTotal: number | null;
+  diskUsed: number | null;
+  diskFree: number | null;
+  diskUsage: number | null;
+}> {
+  try {
+    const output = await new Promise<string>((resolve, reject) => {
+      const child = spawn("df", ["-B1", "/"], { stdio: ["ignore", "pipe", "ignore"] });
+      let out = "";
+      child.stdout.on("data", (d: Buffer) => {
+        out += d.toString("utf8");
+      });
+      child.on("error", reject);
+      child.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`df exited ${code}`))));
+    });
+    const lines = output.trim().split(/\r?\n/);
+    const dataLine = lines[lines.length - 1] || "";
+    const parts = dataLine.trim().split(/\s+/);
+    const total = Number(parts[1]);
+    const used = Number(parts[2]);
+    const avail = Number(parts[3]);
+    if (Number.isFinite(total) && total > 0 && Number.isFinite(used)) {
+      return {
+        diskTotal: total,
+        diskUsed: used,
+        diskFree: Number.isFinite(avail) ? avail : Math.max(0, total - used),
+        diskUsage: round((used / total) * 100, 1),
+      };
+    }
+  } catch {
+    // Windows dev environment or df unavailable — statfsSync handled in buildStats.
+  }
+  return { diskTotal: null, diskUsed: null, diskFree: null, diskUsage: null };
+}
+
+async function executeDockerPrune() {
+  await requireDocker();
+  const imageOutput = await runDockerCliCapture(["image", "prune", "-f"]).catch(() => "");
+  const builderOutput = await runDockerCliCapture(["builder", "prune", "-f"]).catch(() => "");
+  const combined = [imageOutput, builderOutput].filter(Boolean).join("\n");
+  const totalBytes = parseDockerReclaimedBytes(combined);
+  const reclaimedSpace =
+    totalBytes > 0
+      ? formatBytesHuman(totalBytes)
+      : combined.match(/Total reclaimed space:\s*([^\r\n]+)/i)?.[1]?.trim() || "0B";
+  return {
+    ok: true,
+    reclaimedSpace,
+    output: combined,
+    message: `Docker prune complete. Reclaimed ${reclaimedSpace}.`,
+  };
+}
+
+app.get(
+  "/api/system/metrics",
+  asyncHandler(async (_req, res) => {
+    const stats = await buildStats();
+    let diskTotal = stats.diskTotal;
+    let diskUsed = stats.diskUsed;
+    let diskFree = stats.diskFree;
+    let diskUsage = stats.diskUsage;
+
+    if (diskTotal === null || process.platform === "linux") {
+      const df = await readRootDiskBytesFallback();
+      if (df.diskTotal !== null) {
+        diskTotal = df.diskTotal;
+        diskUsed = df.diskUsed;
+        diskFree = df.diskFree;
+        diskUsage = df.diskUsage;
+      }
+    }
+
+    res.json({
+      hostname: stats.hostname,
+      cpuPercent: stats.cpuUsage,
+      cpuCount: stats.cpuCount,
+      ramUsed: stats.memoryUsed,
+      ramTotal: stats.memoryTotal,
+      ramPercent: stats.memoryUsage,
+      diskUsed,
+      diskTotal,
+      diskFree,
+      diskPercent: diskUsage,
+      runningContainers: stats.runningContainers,
+      dockerAvailable: stats.docker.available,
+      uptime: stats.uptime,
+      serverTime: stats.serverTime,
+    });
+  }),
+);
+
+app.post(
+  "/api/system/docker-prune",
+  asyncHandler(async (_req, res) => {
+    const result = await executeDockerPrune();
+    res.json(result);
+  }),
+);
+
 app.post(
   "/api/docker/prune",
   asyncHandler(async (_req, res) => {
-    await requireDocker();
-    const output = await runDockerCliCapture(["image", "prune", "-f"]);
-    const match = output.match(/Total reclaimed space:\s*([^\r\n]+)/i);
-    const reclaimedSpace = match?.[1]?.trim() || "0B";
-    res.json({
-      ok: true,
-      reclaimedSpace,
-      output,
-      message: `Docker image prune complete. Reclaimed ${reclaimedSpace}.`,
-    });
+    const result = await executeDockerPrune();
+    res.json(result);
   }),
 );
 

@@ -9,6 +9,7 @@ import {
   EyeOff,
   Github,
   Globe,
+  HardDrive,
   KeyRound,
   Loader2,
   Plus,
@@ -21,7 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { api, getApiBase } from "@/lib/api";
-import type { DomainVerifyResponse, Project, ProjectDomain } from "@/lib/types";
+import type { DomainVerifyResponse, Project, ProjectDomain, VolumeMount } from "@/lib/types";
 import DockerfileTemplatePicker from "./dockerfile-template-picker";
 import { Modal } from "./modal";
 import NotificationWebhooksPanel from "./notification-webhooks-panel";
@@ -55,6 +56,9 @@ export default function ProjectSettingsTab({
     String(project.healthCheckTimeout || 30),
   );
   const [customDockerfile, setCustomDockerfile] = useState(project.customDockerfile || "");
+  const [volumes, setVolumes] = useState<VolumeMount[]>(
+    Array.isArray(project.volumes) ? project.volumes : [],
+  );
   const [saving, setSaving] = useState(false);
   const [savingOverride, setSavingOverride] = useState(false);
 
@@ -100,6 +104,7 @@ export default function ProjectSettingsTab({
     setHealthCheckPath(project.healthCheckPath || "/");
     setHealthCheckTimeout(String(project.healthCheckTimeout || 30));
     setCustomDockerfile(project.customDockerfile || "");
+    setVolumes(Array.isArray(project.volumes) ? project.volumes : []);
     setAutoDeploy(project.autoDeploy ?? true);
   }, [project]);
 
@@ -131,6 +136,22 @@ export default function ProjectSettingsTab({
 
   const saveSettings = async (event: FormEvent) => {
     event.preventDefault();
+    const cleanedVolumes: VolumeMount[] = [];
+    for (const row of volumes) {
+      const host = row.hostPath.trim();
+      const target = row.containerPath.trim();
+      if (!host && !target) continue;
+      if (!host || !target) {
+        pushToast({
+          type: "error",
+          title: "Invalid volume mount",
+          message: "Both host path and container path are required.",
+        });
+        return;
+      }
+      cleanedVolumes.push({ hostPath: host, containerPath: target });
+    }
+
     setSaving(true);
     try {
       const updated = await api.updateProject(project.id, {
@@ -148,6 +169,7 @@ export default function ProjectSettingsTab({
         healthCheckPath: healthCheckPath.trim() || "/",
         healthCheckTimeout: Number(healthCheckTimeout) || 30,
         customDockerfile: customDockerfile.trim() ? customDockerfile.trim() : null,
+        volumes: cleanedVolumes,
       });
       onUpdated(updated);
       pushToast({
@@ -522,6 +544,72 @@ export default function ProjectSettingsTab({
           </div>
 
           <div className="border-t border-line pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <HardDrive className="h-4 w-4 text-dim" strokeWidth={1.75} />
+                <div>
+                  <h4 className="text-[12px] font-medium text-fg">Persistent Volumes</h4>
+                  <p className="text-[11px] text-dim">
+                    Bind host directories into the container (`-v host:container`) so files survive rebuilds.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setVolumes((prev) => [...prev, { hostPath: "", containerPath: "/app/data" }])
+                }
+                className="btn-secondary h-7 px-2.5 text-[11px]"
+              >
+                <Plus className="h-3 w-3" strokeWidth={1.75} />
+                Add Volume
+              </button>
+            </div>
+
+            {volumes.length > 0 ? (
+              <div className="mt-3 space-y-2">
+                {volumes.map((mount, idx) => (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+                  >
+                    <input
+                      value={mount.hostPath}
+                      onChange={(e) =>
+                        setVolumes((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, hostPath: e.target.value } : row)),
+                        )
+                      }
+                      placeholder="/home/ubuntu/app-data"
+                      className="input-field h-8 font-mono text-[11.5px]"
+                    />
+                    <input
+                      value={mount.containerPath}
+                      onChange={(e) =>
+                        setVolumes((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, containerPath: e.target.value } : row,
+                          ),
+                        )
+                      }
+                      placeholder="/app/data"
+                      className="input-field h-8 font-mono text-[11.5px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setVolumes((prev) => prev.filter((_, i) => i !== idx))}
+                      className="icon-btn h-8 w-8 justify-self-end text-dim hover:text-[#ef4444]"
+                      aria-label="Remove volume"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="border-t border-line pt-4">
             <DockerfileTemplatePicker
               customDockerfile={customDockerfile}
               onChangeCustomDockerfile={setCustomDockerfile}
@@ -584,7 +672,15 @@ export default function ProjectSettingsTab({
           <div>
             <p className="field-label">Payload URL</p>
             <div className="flex items-center gap-2 rounded-md border border-line bg-[#0a0b0d] pl-3 pr-1">
-              <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">
+              <code
+                onClick={() => {
+                  void navigator.clipboard.writeText(webhookUrl);
+                  setCopiedWebhookUrl(true);
+                  window.setTimeout(() => setCopiedWebhookUrl(false), 1_600);
+                }}
+                title="Click to copy Webhook URL"
+                className="min-w-0 flex-1 cursor-pointer truncate font-mono text-[11px] text-muted hover:text-fg"
+              >
                 {webhookUrl}
               </code>
               <button
@@ -810,7 +906,7 @@ export default function ProjectSettingsTab({
         open={proxyDomain !== null}
         onClose={() => setProxyDomain(null)}
         labelledBy="proxy-config-title"
-        className="max-w-[640px] overflow-hidden rounded-xl border border-line bg-[#0c0d10] shadow-[0_30px_100px_rgba(0,0,0,0.7)]"
+        className="max-w-[640px] overflow-hidden rounded-lg border border-line bg-panel shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
       >
         {proxyDomain ? (
           <div>
@@ -829,7 +925,7 @@ export default function ProjectSettingsTab({
             </div>
             <div className="space-y-3 p-5">
               <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex rounded-md border border-line bg-[#07080a] p-0.5">
+                <div className="inline-flex rounded-md border border-line bg-[#050507] p-0.5">
                   {(["nginx", "caddy"] as const).map((mode) => (
                     <button
                       key={mode}
@@ -856,7 +952,7 @@ export default function ProjectSettingsTab({
                   {copiedProxyConfig ? "Copied!" : "Copy Config"}
                 </button>
               </div>
-              <pre className="max-h-[340px] overflow-auto rounded-md border border-line bg-[#07080a] p-3.5 font-mono text-[11px] leading-[1.6] text-muted">
+              <pre className="max-h-[340px] overflow-auto rounded-md border border-line bg-[#050507] p-3.5 font-mono text-[12px] leading-[1.6] text-muted">
                 <code>{activeProxyText}</code>
               </pre>
             </div>
@@ -868,7 +964,7 @@ export default function ProjectSettingsTab({
         open={deleteOpen}
         onClose={() => setDeleteOpen(false)}
         labelledBy="delete-project-title"
-        className="max-w-[460px] overflow-hidden rounded-xl border border-danger/30 bg-[#0c0d10] shadow-[0_30px_100px_rgba(0,0,0,0.75)]"
+        className="max-w-[460px] overflow-hidden rounded-lg border border-red-500/25 bg-panel shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
       >
         <div className="space-y-4 p-5">
           <div className="flex items-start gap-3">

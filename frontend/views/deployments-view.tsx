@@ -146,7 +146,7 @@ export default function DeploymentsView({
     if (rollingBackId) return;
     setRollingBackId(deployment.id);
     try {
-      const response = await api.rollbackDeployment(deployment.id);
+      const response = await api.rollbackProjectDeployment(deployment.projectId, deployment.id);
       if (!mountedRef.current) return;
       pushToast({
         type: "success",

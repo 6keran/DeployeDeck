@@ -83,19 +83,19 @@ export default function LoginScreen({ onSuccess }: { onSuccess?: () => void }) {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-canvas px-4 py-12">
-      <div className="w-full max-w-[392px] overflow-hidden rounded-xl border border-line bg-panel">
-        <div className="border-b border-line px-6 py-5">
+    <div className="bg-dot-grid flex min-h-screen items-center justify-center px-4 py-12">
+      <div className="w-full max-w-[380px] overflow-hidden rounded-lg border border-line bg-panel shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+        <div className="border-b border-line bg-chrome px-6 py-5">
           <div className="flex items-center gap-3">
             <Logo />
             <div>
-              <h1 className="text-[15px] font-semibold text-fg">
-                {mode === "login" ? "Sign in to DeployDeck" : "Create a DeployDeck account"}
+              <h1 className="text-[15px] font-semibold tracking-tight text-fg">
+                {mode === "login" ? "Sign in to DeployeDeck" : "Create a DeployeDeck account"}
               </h1>
               <p className="mt-0.5 text-[11.5px] text-dim">
                 {mode === "login"
-                  ? "Enter your administrator or user ID and password."
-                  : "Register a new account for this session."}
+                  ? "Authenticate with your ID and password."
+                  : "Register a new account for this workspace."}
               </p>
             </div>
           </div>
@@ -104,7 +104,7 @@ export default function LoginScreen({ onSuccess }: { onSuccess?: () => void }) {
         <div
           role="tablist"
           aria-label="Authentication mode"
-          className="grid grid-cols-2 gap-1 border-b border-line bg-canvas/50 p-1.5"
+          className="grid grid-cols-2 gap-1 border-b border-line bg-chrome p-1.5"
         >
           <button
             type="button"
@@ -138,16 +138,16 @@ export default function LoginScreen({ onSuccess }: { onSuccess?: () => void }) {
           {error ? (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-md border border-danger/20 bg-danger/[0.06] px-3 py-2"
+              className="flex items-start gap-2 rounded-md border border-danger/25 bg-danger/[0.06] px-3 py-2"
             >
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" strokeWidth={1.75} />
               <p className="text-[11.5px] leading-5 text-danger/90">{error}</p>
             </div>
           ) : null}
 
           <div>
             <label htmlFor="auth-id" className="field-label">
-              {mode === "login" ? "Username / ID" : "Username / ID"}
+              Username / ID
             </label>
             <input
               id="auth-id"
@@ -159,7 +159,7 @@ export default function LoginScreen({ onSuccess }: { onSuccess?: () => void }) {
               autoFocus
               autoComplete="off"
               spellCheck={false}
-              className="input-field font-mono text-[12px]"
+              className="input-field font-mono text-[12.5px]"
             />
             {mode === "register" ? (
               <p className="field-hint">3–32 characters: letters, numbers, underscores, or hyphens.</p>
@@ -178,7 +178,7 @@ export default function LoginScreen({ onSuccess }: { onSuccess?: () => void }) {
               onChange={(event) => setPassword(event.target.value)}
               placeholder={mode === "register" ? "At least 6 characters" : "Enter password"}
               autoComplete={mode === "register" ? "new-password" : "off"}
-              className="input-field font-mono text-[12px]"
+              className="input-field font-mono text-[12.5px]"
             />
           </div>
 
@@ -195,7 +195,7 @@ export default function LoginScreen({ onSuccess }: { onSuccess?: () => void }) {
                 onChange={(event) => setConfirmPassword(event.target.value)}
                 placeholder="Re-enter password"
                 autoComplete="new-password"
-                className="input-field font-mono text-[12px]"
+                className="input-field font-mono text-[12.5px]"
               />
             </div>
           ) : null}
@@ -213,18 +213,18 @@ export default function LoginScreen({ onSuccess }: { onSuccess?: () => void }) {
                 onChange={(event) => setInviteCode(event.target.value)}
                 placeholder="Enter invite code"
                 autoComplete="off"
-                className="input-field font-mono text-[12px]"
+                className="input-field font-mono text-[12.5px]"
               />
             </div>
           ) : null}
 
-          <button type="submit" disabled={submitting} className="btn-primary w-full justify-center">
+          <button type="submit" disabled={submitting} className="btn-primary h-9 w-full justify-center">
             {submitting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-[15px] w-[15px] animate-spin" strokeWidth={1.75} />
             ) : mode === "login" ? (
-              <LogIn className="h-3.5 w-3.5" />
+              <LogIn className="h-[15px] w-[15px]" strokeWidth={1.75} />
             ) : (
-              <UserPlus className="h-3.5 w-3.5" />
+              <UserPlus className="h-[15px] w-[15px]" strokeWidth={1.75} />
             )}
             {submitting
               ? mode === "login"
@@ -242,7 +242,7 @@ export default function LoginScreen({ onSuccess }: { onSuccess?: () => void }) {
                 onClick={() => switchMode("register")}
                 className="text-[11.5px] text-muted transition-colors duration-150 hover:text-fg"
               >
-                Don&apos;t have an account? <span className="text-accent">Create new user</span>
+                Don&apos;t have an account? <span className="font-medium text-fg">Create new user</span>
               </button>
             ) : (
               <button
@@ -250,7 +250,7 @@ export default function LoginScreen({ onSuccess }: { onSuccess?: () => void }) {
                 onClick={() => switchMode("login")}
                 className="text-[11.5px] text-muted transition-colors duration-150 hover:text-fg"
               >
-                Already have an account? <span className="text-accent">Sign in</span>
+                Already have an account? <span className="font-medium text-fg">Sign in</span>
               </button>
             )}
           </div>

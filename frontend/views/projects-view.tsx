@@ -1,24 +1,39 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FolderGit2, GitBranch, Loader2, Plus, RefreshCw, Rocket, Trash2, TriangleAlert, X } from "lucide-react";
+import {
+  CheckSquare,
+  GitBranch,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Rocket,
+  Search,
+  Trash2,
+  TriangleAlert,
+  X,
+} from "lucide-react";
 import { api } from "@/lib/api";
 import type { Deployment, Project } from "@/lib/types";
-import ProjectRow from "@/components/project-row";
 import AddProjectModal from "@/components/add-project-modal";
 import DockerfileGuide from "@/components/dockerfile-guide";
-import { Modal } from "@/components/modal";
 import EmptyState from "@/components/empty-state";
-import PageHeader from "@/components/page-header";
+import { Modal } from "@/components/modal";
+import ProjectCard from "@/components/project-card";
+import ProjectSettingsModal from "@/components/project-settings-modal";
 import { useSocket } from "@/components/socket-provider";
 import { useToast } from "@/components/toast-provider";
 
 export default function ProjectsView({
   onOpenLogs,
   onSelectProject,
+  searchQuery,
+  onSearchChange,
 }: {
   onOpenLogs: (deployment: Deployment) => void;
   onSelectProject?: (project: Project) => void;
+  searchQuery?: string;
+  onSearchChange?: (value: string) => void;
 }) {
   const { socket } = useSocket();
   const { pushToast } = useToast();
@@ -26,15 +41,25 @@ export default function ProjectsView({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [localSearch, setLocalSearch] = useState("");
   const [addOpen, setAddOpen] = useState(false);
+  const [settingsProject, setSettingsProject] = useState<Project | null>(null);
   const [pendingDeploy, setPendingDeploy] = useState<Project | null>(null);
   const [deployingId, setDeployingId] = useState<number | null>(null);
+  const [containerAction, setContainerAction] = useState<{
+    projectId: number;
+    action: "restart" | "stop";
+  } | null>(null);
   const [activeByProject, setActiveByProject] = useState<Record<number, Deployment>>({});
+  const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const selectAllRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
+
+  const search = searchQuery !== undefined ? searchQuery : localSearch;
+  const setSearch = onSearchChange ?? setLocalSearch;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -150,8 +175,8 @@ export default function ProjectsView({
       setActiveByProject((current) => ({ ...current, [project.id]: response.deployment }));
       pushToast({
         type: "info",
-        title: "Deployment queued",
-        message: `${project.name} deployment #${response.deployment.id} is starting.`,
+        title: "Deployment Triggered",
+        message: `${project.name} deployment #${response.deployment.id} queued.`,
       });
       onOpenLogs(response.deployment);
     } catch (deployError) {
@@ -166,27 +191,29 @@ export default function ProjectsView({
     }
   };
 
-  const removeProject = async (project: Project): Promise<void> => {
+  const openLogsForProject = async (project: Project) => {
+    const active = activeByProject[project.id];
+    if (active) {
+      onOpenLogs(active);
+      return;
+    }
+
     try {
-      await api.deleteProject(project.id);
-      if (!mountedRef.current) return;
-      setProjects((current) => current.filter((item) => item.id !== project.id));
-      setActiveByProject((current) => {
-        const next = { ...current };
-        delete next[project.id];
-        return next;
-      });
-      pushToast({
-        type: "success",
-        title: "Project deleted",
-        message: `${project.name} and its container were removed.`,
-      });
-    } catch (deleteError) {
-      if (!mountedRef.current) return;
+      const list = await api.getProjectDeployments(project.id, 1);
+      if (list.length > 0) {
+        onOpenLogs(list[0]);
+      } else {
+        pushToast({
+          type: "info",
+          title: "No deployments yet",
+          message: `Deploy ${project.name} first to view build and runtime logs.`,
+        });
+      }
+    } catch (err) {
       pushToast({
         type: "error",
-        title: "Could not delete project",
-        message: deleteError instanceof Error ? deleteError.message : "Unexpected error.",
+        title: "Could not load logs",
+        message: err instanceof Error ? err.message : "Unexpected error.",
       });
     }
   };
@@ -209,10 +236,75 @@ export default function ProjectsView({
     await deploy(project);
   };
 
+  const handleRestartProject = useCallback(
+    async (project: Project) => {
+      if (containerAction || activeByProject[project.id]) return;
+      setContainerAction({ projectId: project.id, action: "restart" });
+      try {
+        const res = await api.restartProject(project.id);
+        if (!mountedRef.current) return;
+        pushToast({
+          type: "success",
+          title: `${project.name} restarted`,
+          message: res.message,
+        });
+        await loadProjects();
+      } catch (err) {
+        if (!mountedRef.current) return;
+        pushToast({
+          type: "error",
+          title: "Restart failed",
+          message: err instanceof Error ? err.message : "Could not restart container.",
+        });
+      } finally {
+        if (mountedRef.current) setContainerAction(null);
+      }
+    },
+    [activeByProject, containerAction, loadProjects, pushToast],
+  );
+
+  const handleStopProject = useCallback(
+    async (project: Project) => {
+      if (containerAction || activeByProject[project.id]) return;
+      setContainerAction({ projectId: project.id, action: "stop" });
+      try {
+        const res = await api.stopProject(project.id);
+        if (!mountedRef.current) return;
+        pushToast({
+          type: "info",
+          title: `${project.name} stopped`,
+          message: res.message,
+        });
+        await loadProjects();
+      } catch (err) {
+        if (!mountedRef.current) return;
+        pushToast({
+          type: "error",
+          title: "Stop failed",
+          message: err instanceof Error ? err.message : "Could not stop container.",
+        });
+      } finally {
+        if (mountedRef.current) setContainerAction(null);
+      }
+    },
+    [activeByProject, containerAction, loadProjects, pushToast],
+  );
+
   const handleProjectCreated = useCallback((project: Project) => {
     setProjects((current) => [project, ...current]);
     setError(null);
   }, []);
+
+  const filteredProjects = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return projects;
+    return projects.filter((p) =>
+      [p.name, p.repoUrl, p.branch, p.customDomain || "", p.publicUrl || "", p.slug]
+        .join(" ")
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [projects, search]);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const allSelected = projects.length > 0 && selectedIds.length === projects.length;
@@ -223,6 +315,13 @@ export default function ProjectsView({
       selectAllRef.current.indeterminate = someSelected;
     }
   }, [someSelected]);
+
+  const toggleSelectMode = () => {
+    setSelectMode((prev) => {
+      if (prev) setSelectedIds([]);
+      return !prev;
+    });
+  };
 
   const toggleSelectProject = useCallback((projectId: number) => {
     setSelectedIds((prev) =>
@@ -271,6 +370,7 @@ export default function ProjectsView({
       }
 
       setSelectedIds([]);
+      setSelectMode(false);
       setBulkDeleteOpen(false);
       await loadProjects();
     } catch (bulkErr) {
@@ -287,53 +387,109 @@ export default function ProjectsView({
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Projects"
-        description="GitHub repositories connected to this deployment console."
-        meta={
-          !loading ? (
-            <span className="rounded-full border border-line bg-panel px-2 py-0.5 font-mono text-[10px] text-dim">
-              {projects.length}
-            </span>
-          ) : undefined
-        }
-        actions={
-          <>
-            {selectedIds.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => setBulkDeleteOpen(true)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-danger/35 bg-danger/15 px-3 text-[11.5px] font-medium text-danger transition hover:bg-danger/25"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                Delete Selected ({selectedIds.length})
-              </button>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-[22px] font-semibold tracking-tight text-fg">Projects</h1>
+            {!loading ? (
+              <span className="rounded-md border border-line bg-panel px-2 py-0.5 font-mono text-[11px] tabular-nums text-muted">
+                {projects.length}
+              </span>
             ) : null}
+          </div>
+          <p className="mt-1 text-[12.5px] text-dim">
+            Git repositories built into containers with automated HTTPS routing and webhook deploys.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 md:hidden">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim"
+              strokeWidth={1.75}
+            />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search projects..."
+              aria-label="Search projects"
+              className="input-field h-8 pl-8 text-[12px]"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </div>
+
+          {projects.length > 0 ? (
             <button
               type="button"
-              onClick={() => void loadProjects(true)}
-              disabled={refreshing || loading}
-              className="btn-secondary"
+              onClick={toggleSelectMode}
+              className={`btn-secondary h-8 px-3 text-[12px] ${
+                selectMode ? "border-[#fafafa] text-fg" : ""
+              }`}
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              Refresh
+              <CheckSquare className="h-[15px] w-[15px]" strokeWidth={1.75} />
+              {selectMode ? "Done" : "Select"}
             </button>
-            <button type="button" onClick={() => setAddOpen(true)} className="btn-primary">
-              <Plus className="h-3.5 w-3.5" />
-              Connect repository
-            </button>
-          </>
-        }
-      />
+          ) : null}
 
-      {error ? (
-        <div className="flex items-center gap-2 rounded-lg border border-danger/20 bg-danger/[0.05] px-4 py-2.5">
-          <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-danger" />
-          <p className="min-w-0 flex-1 text-[11.5px] text-danger/90">{error}</p>
           <button
             type="button"
             onClick={() => void loadProjects(true)}
-            className="shrink-0 text-[10.5px] font-medium text-danger hover:text-[#fca5a5]"
+            disabled={refreshing || loading}
+            className="btn-secondary h-8 px-3 text-[12px]"
+          >
+            <RefreshCw
+              className={`h-[15px] w-[15px] ${refreshing ? "animate-spin" : ""}`}
+              strokeWidth={1.75}
+            />
+            Refresh
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAddOpen(true)}
+            className="btn-primary h-8 px-3 text-[12px]"
+          >
+            <Plus className="h-[15px] w-[15px]" strokeWidth={1.75} />
+            New Project
+          </button>
+        </div>
+      </div>
+
+      {selectMode && projects.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-panel px-4 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+          <label className="flex cursor-pointer items-center gap-2.5 text-[12px] text-fg">
+            <input
+              ref={selectAllRef}
+              type="checkbox"
+              checked={allSelected}
+              onChange={toggleSelectAll}
+              className="h-4 w-4 cursor-pointer rounded border border-line bg-raised accent-[#fafafa]"
+            />
+            <span>Select all</span>
+            <span className="font-mono text-[11px] tabular-nums text-dim">
+              ({selectedIds.length}/{projects.length})
+            </span>
+          </label>
+
+          <button
+            type="button"
+            onClick={toggleSelectMode}
+            className="btn-ghost h-7 px-2 text-[11.5px]"
+          >
+            Exit selection
+          </button>
+        </div>
+      ) : null}
+
+      {error ? (
+        <div className="flex items-center gap-2 rounded-lg border border-danger/25 bg-danger/[0.05] px-4 py-2.5">
+          <TriangleAlert className="h-4 w-4 shrink-0 text-danger" strokeWidth={1.75} />
+          <p className="min-w-0 flex-1 text-[12px] text-danger/90">{error}</p>
+          <button
+            type="button"
+            onClick={() => void loadProjects(true)}
+            className="shrink-0 text-[11.5px] font-medium text-danger hover:underline"
           >
             Retry
           </button>
@@ -341,88 +497,94 @@ export default function ProjectsView({
       ) : null}
 
       {loading ? (
-        <div className="overflow-hidden rounded-lg border border-line bg-panel">
-          {[0, 1, 2].map((row) => (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {[0, 1, 2].map((i) => (
             <div
-              key={row}
-              className="flex items-center gap-4 border-b border-line px-4 py-4 last:border-b-0"
+              key={i}
+              className="space-y-3.5 rounded-lg border border-line bg-panel p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
             >
-              <div className="skeleton h-9 w-9" />
-              <div className="flex-1 space-y-2">
-                <div className="skeleton h-3 w-32" />
-                <div className="skeleton h-2.5 w-52 max-w-full" />
+              <div className="flex items-center justify-between">
+                <div className="skeleton h-4 w-32" />
+                <div className="skeleton h-5 w-14" />
               </div>
-              <div className="skeleton h-5 w-20" />
-              <div className="hidden flex-1 space-y-1.5 xl:block">
-                <div className="skeleton h-2.5 w-48 max-w-full" />
-                <div className="skeleton h-2 w-36" />
+              <div className="skeleton h-3.5 w-48 max-w-full" />
+              <div className="flex gap-1.5">
+                <div className="skeleton h-5 w-16" />
+                <div className="skeleton h-5 w-14" />
+                <div className="skeleton h-5 w-12" />
               </div>
-              <div className="skeleton h-7 w-16" />
+              <div className="flex gap-2 border-t border-line pt-3.5">
+                <div className="skeleton h-8 flex-1" />
+                <div className="skeleton h-8 w-16" />
+                <div className="skeleton h-8 w-20" />
+              </div>
             </div>
           ))}
         </div>
       ) : projects.length === 0 ? (
         <EmptyState
           icon={GitBranch}
-          title="No repositories connected"
-          description="Connect a GitHub repository with a Dockerfile at its root. DeployDeck clones it, builds an image and starts the container."
+          title="No projects connected"
+          description="Connect a GitHub repository or paste a repository URL. DeployeDeck auto-detects the stack, builds the container, and provisions HTTPS routing."
           action={
-            <button type="button" onClick={() => setAddOpen(true)} className="btn-primary">
-              <Rocket className="h-3.5 w-3.5" />
-              Connect your first repository
+            <button type="button" onClick={() => setAddOpen(true)} className="btn-primary h-8 px-3.5">
+              <Plus className="h-[15px] w-[15px]" strokeWidth={1.75} />
+              New Project
             </button>
           }
           className="py-20"
         />
+      ) : filteredProjects.length === 0 ? (
+        <div className="rounded-lg border border-line bg-panel px-6 py-12 text-center text-[12.5px] text-dim shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+          No projects match &ldquo;{search}&rdquo;.
+        </div>
       ) : (
-        <section className="overflow-hidden rounded-lg border border-line bg-panel">
-          <div className="flex items-center gap-3 border-b border-line bg-white/[0.015] px-4 py-2.5 xl:grid xl:grid-cols-[24px_minmax(240px,1.3fr)_150px_minmax(200px,1fr)_240px] xl:gap-5">
-            <input
-              ref={selectAllRef}
-              type="checkbox"
-              checked={allSelected}
-              onChange={toggleSelectAll}
-              aria-label="Select all projects"
-              className="h-3.5 w-3.5 cursor-pointer rounded border border-line bg-[#0a0b0d] accent-accent"
-            />
-            <span className="table-heading">
-              Repository
-              <span className="ml-1.5 font-normal normal-case text-dim xl:hidden">
-                (Select all)
-              </span>
-            </span>
-            <span className="table-heading hidden xl:block">Status</span>
-            <span className="table-heading hidden xl:block">Latest commit</span>
-            <span className="table-heading hidden text-right xl:block">Actions</span>
-          </div>
-
-          {projects.map((project) => (
-            <ProjectRow
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {filteredProjects.map((project) => (
+            <ProjectCard
               key={project.id}
               project={project}
               activeDeployment={activeByProject[project.id] ?? null}
               deploying={deployingId === project.id}
+              actionBusy={
+                containerAction?.projectId === project.id ? containerAction.action : null
+              }
+              selectMode={selectMode}
               selected={selectedSet.has(project.id)}
               onToggleSelect={toggleSelectProject}
               onDeploy={requestDeploy}
-              onDelete={removeProject}
-              onOpenLogs={onOpenLogs}
+              onRestart={(target) => void handleRestartProject(target)}
+              onStop={(target) => void handleStopProject(target)}
+              onOpenLogs={(target) => void openLogsForProject(target)}
+              onOpenSettings={setSettingsProject}
               onSelectProject={onSelectProject}
-              onProjectUpdated={(updated) =>
-                setProjects((current) =>
-                  current.map((item) => (item.id === updated.id ? updated : item)),
-                )
-              }
             />
           ))}
-        </section>
+        </div>
       )}
 
-      {projects.length > 0 ? (
-        <p className="flex items-center gap-1.5 text-[10.5px] text-dim">
-          <FolderGit2 className="h-3 w-3" />
-          Expand a repository to inspect commits and build configuration.
-        </p>
+      {selectMode && selectedIds.length > 0 ? (
+        <div className="fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-line-strong bg-panel px-4 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+          <span className="font-mono text-[12px] font-medium tabular-nums text-fg">
+            {selectedIds.length} selected
+          </span>
+          <span className="h-4 w-px bg-line" />
+          <button
+            type="button"
+            onClick={() => setSelectedIds([])}
+            className="btn-ghost h-7 px-2 text-[11.5px]"
+          >
+            Clear
+          </button>
+          <button
+            type="button"
+            onClick={() => setBulkDeleteOpen(true)}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-danger/35 bg-danger/15 px-3 text-[11.5px] font-medium text-danger transition-colors duration-150 hover:bg-danger/25"
+          >
+            <Trash2 className="h-[14px] w-[14px]" strokeWidth={1.75} />
+            Delete Selected ({selectedIds.length})
+          </button>
+        </div>
       ) : null}
 
       <AddProjectModal
@@ -431,15 +593,29 @@ export default function ProjectsView({
         onCreated={handleProjectCreated}
       />
 
+      <ProjectSettingsModal
+        project={settingsProject}
+        onClose={() => setSettingsProject(null)}
+        onUpdated={(updated) => {
+          setProjects((current) => current.map((p) => (p.id === updated.id ? updated : p)));
+          setSettingsProject(updated);
+        }}
+        onDeleted={(deletedId) => {
+          setProjects((current) => current.filter((p) => p.id !== deletedId));
+          setSelectedIds((current) => current.filter((id) => id !== deletedId));
+        }}
+        onOpenFullDetails={onSelectProject}
+      />
+
       <Modal
         open={bulkDeleteOpen}
         onClose={() => !bulkDeleting && setBulkDeleteOpen(false)}
         labelledBy="bulk-delete-projects-title"
-        className="max-w-[460px] overflow-hidden rounded-xl border border-danger/30 bg-[#0c0d10] shadow-[0_30px_100px_rgba(0,0,0,0.75)]"
+        className="max-w-[460px] overflow-hidden rounded-lg border border-danger/30 bg-panel shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
       >
         <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
           <div>
-            <h2 id="bulk-delete-projects-title" className="text-[14px] font-medium text-fg">
+            <h2 id="bulk-delete-projects-title" className="text-[14px] font-semibold tracking-tight text-fg">
               Delete {selectedIds.length} project{selectedIds.length === 1 ? "" : "s"}?
             </h2>
             <p className="mt-1 text-[11.5px] text-dim">
@@ -454,16 +630,16 @@ export default function ProjectsView({
             className="icon-btn h-7 w-7 shrink-0"
             aria-label="Close"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3.5 w-3.5" strokeWidth={1.75} />
           </button>
         </div>
 
         {selectedProjects.length > 0 ? (
           <div className="px-5 py-3.5">
-            <ul className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-line bg-[#08090c] p-2.5 font-mono text-[11px] text-muted">
+            <ul className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-line bg-canvas p-2.5 font-mono text-[11px] text-muted">
               {selectedProjects.slice(0, 8).map((p) => (
                 <li key={p.id} className="truncate">
-                  • {p.name}
+                  {p.name}
                 </li>
               ))}
               {selectedProjects.length > 8 ? (
@@ -473,7 +649,7 @@ export default function ProjectsView({
           </div>
         ) : null}
 
-        <div className="flex flex-col-reverse gap-2 border-t border-line bg-white/[0.012] px-5 py-3.5 sm:flex-row sm:items-center sm:justify-end">
+        <div className="flex flex-col-reverse gap-2 border-t border-line bg-chrome px-5 py-3.5 sm:flex-row sm:items-center sm:justify-end">
           <button
             type="button"
             disabled={bulkDeleting}
@@ -486,16 +662,16 @@ export default function ProjectsView({
             type="button"
             disabled={bulkDeleting || selectedIds.length === 0}
             onClick={() => void confirmBulkDelete()}
-            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-danger/40 bg-danger/20 px-3.5 text-[11.5px] font-medium text-danger transition hover:bg-danger/30 disabled:opacity-50"
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-danger/40 bg-danger/20 px-3.5 text-[12px] font-medium text-danger transition-colors duration-150 hover:bg-danger/30 disabled:opacity-50"
           >
             {bulkDeleting ? (
               <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Deleting...
+                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
+                Deleting…
               </>
             ) : (
               <>
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Delete {selectedIds.length} project{selectedIds.length === 1 ? "" : "s"}
               </>
             )}
@@ -507,16 +683,16 @@ export default function ProjectsView({
         open={pendingDeploy !== null}
         onClose={closeDeployModal}
         labelledBy="predeploy-dockerfile-title"
-        className="max-w-[520px] overflow-hidden rounded-xl border border-line bg-[#0c0d10] shadow-[0_30px_100px_rgba(0,0,0,0.7)]"
+        className="max-w-[520px] overflow-hidden rounded-lg border border-line bg-panel shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
       >
         {pendingDeploy ? (
           <div>
             <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
               <div className="min-w-0">
-                <h2 id="predeploy-dockerfile-title" className="truncate text-[14px] font-medium text-fg">
+                <h2 id="predeploy-dockerfile-title" className="truncate text-[14px] font-semibold tracking-tight text-fg">
                   Deploy {pendingDeploy.name}
                 </h2>
-                <p className="mt-0.5 truncate font-mono text-[11px] text-dim">
+                <p className="mt-0.5 truncate font-mono text-[11.5px] text-dim">
                   {pendingDeploy.branch}
                 </p>
               </div>
@@ -526,7 +702,7 @@ export default function ProjectsView({
                 className="icon-btn h-7 w-7 shrink-0"
                 aria-label="Close"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-3.5 w-3.5" strokeWidth={1.75} />
               </button>
             </div>
 
@@ -534,12 +710,12 @@ export default function ProjectsView({
               <DockerfileGuide />
             </div>
 
-            <div className="flex flex-col-reverse gap-2 border-t border-line bg-white/[0.012] px-5 py-3.5 sm:flex-row sm:items-center sm:justify-end">
+            <div className="flex flex-col-reverse gap-2 border-t border-line bg-chrome px-5 py-3.5 sm:flex-row sm:items-center sm:justify-end">
               <button type="button" onClick={closeDeployModal} className="btn-secondary">
                 Cancel
               </button>
               <button type="button" onClick={() => void confirmDeploy()} className="btn-primary">
-                <Rocket className="h-3.5 w-3.5" />
+                <Rocket className="h-[15px] w-[15px]" strokeWidth={1.75} />
                 Deploy now
               </button>
             </div>

@@ -46,7 +46,6 @@ function Sparkline({ values }: { values: number[] }) {
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
   const line = points.join(" ");
-  const area = `0,${height} ${line} ${width},${height}`;
 
   return (
     <svg
@@ -55,12 +54,6 @@ function Sparkline({ values }: { values: number[] }) {
       className="h-11 w-full"
       aria-hidden="true"
     >
-      <defs>
-        <linearGradient id="cpu-history-fill" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#A3E635" stopOpacity="0.14" />
-          <stop offset="100%" stopColor="#A3E635" stopOpacity="0" />
-        </linearGradient>
-      </defs>
       {[0.25, 0.5, 0.75].map((ratio) => (
         <line
           key={ratio}
@@ -68,16 +61,15 @@ function Sparkline({ values }: { values: number[] }) {
           x2={width}
           y1={height * ratio}
           y2={height * ratio}
-          stroke="rgba(255,255,255,0.045)"
+          stroke="#27272a"
           strokeDasharray="3 5"
           strokeWidth="1"
         />
       ))}
-      <polygon points={area} fill="url(#cpu-history-fill)" />
       <polyline
         points={line}
         fill="none"
-        stroke="#A3E635"
+        stroke="#fafafa"
         strokeWidth="1.5"
         strokeLinejoin="round"
         strokeLinecap="round"
@@ -165,9 +157,9 @@ function MetricRow({
 }
 
 function toneFor(value: number): string {
-  if (value >= 85) return "bg-danger";
-  if (value >= 70) return "bg-warn";
-  return "bg-accent";
+  if (value >= 85) return "bg-[#ef4444]";
+  if (value >= 70) return "bg-[#eab308]";
+  return "bg-[#22c55e]";
 }
 
 export default function DashboardView({

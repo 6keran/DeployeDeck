@@ -5,13 +5,13 @@ import { AuthProvider } from "@/components/auth-provider";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "DeployDeck — Deployment Console",
+  title: "DeployeDeck — Deployment Console",
   description:
-    "A self-hosted deployment console for GitHub repositories, Docker containers and live build logs.",
+    "Self-hosted deployment console for GitHub repositories, Docker containers, custom domains, and live build logs.",
 };
 
 export const viewport: Viewport = {
-  themeColor: "#090a0c",
+  themeColor: "#09090b",
   width: "device-width",
   initialScale: 1,
 };

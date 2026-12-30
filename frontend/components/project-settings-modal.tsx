@@ -11,8 +11,10 @@ import {
   EyeOff,
   Github,
   Globe,
+  HardDrive,
   KeyRound,
   Loader2,
+  Plus,
   RefreshCw,
   Save,
   Trash2,
@@ -20,17 +22,17 @@ import {
   X,
 } from "lucide-react";
 import { api, getApiBase } from "@/lib/api";
-import type { Project } from "@/lib/types";
+import type { Project, VolumeMount } from "@/lib/types";
 import EnvVarsEditor, {
   type EnvVarDraft,
   toEnvVarDrafts,
   toEnvVarPayloads,
   validateEnvVarDrafts,
 } from "./env-vars-editor";
-import { Modal } from "./modal";
+import { SlideOverDrawer } from "./slide-over-drawer";
 import { useToast } from "./toast-provider";
 
-type SettingsModalTab = "domain" | "webhooks" | "env" | "danger";
+type SettingsModalTab = "domain" | "env" | "volumes" | "webhooks" | "danger";
 
 export default function ProjectSettingsModal({
   project,
@@ -71,6 +73,11 @@ export default function ProjectSettingsModal({
   const [envSaving, setEnvSaving] = useState(false);
   const [envError, setEnvError] = useState<string | null>(null);
 
+  // Persistent Volumes state
+  const [volumes, setVolumes] = useState<VolumeMount[]>([]);
+  const [savingVolumes, setSavingVolumes] = useState(false);
+  const [volumesError, setVolumesError] = useState<string | null>(null);
+
   // Danger zone state
   const [confirmName, setConfirmName] = useState("");
   const [deleting, setDeleting] = useState(false);
@@ -84,6 +91,8 @@ export default function ProjectSettingsModal({
     setWebhookError(null);
     setDomainError(null);
     setEnvError(null);
+    setVolumes(Array.isArray(project.volumes) ? project.volumes : []);
+    setVolumesError(null);
     setConfirmName("");
 
     let cancelled = false;
@@ -238,6 +247,42 @@ export default function ProjectSettingsModal({
     }
   };
 
+  const handleSaveVolumes = async () => {
+    if (savingVolumes) return;
+    const cleaned: VolumeMount[] = [];
+    for (const row of volumes) {
+      const hostPath = row.hostPath.trim();
+      const containerPath = row.containerPath.trim();
+      if (!hostPath && !containerPath) continue;
+      if (!hostPath || !containerPath) {
+        setVolumesError("Both host path and container path are required for every mount.");
+        return;
+      }
+      if (!containerPath.startsWith("/")) {
+        setVolumesError("Container path must be an absolute path starting with '/'.");
+        return;
+      }
+      cleaned.push({ hostPath, containerPath });
+    }
+
+    setSavingVolumes(true);
+    setVolumesError(null);
+    try {
+      const updated = await api.updateProject(project.id, { volumes: cleaned });
+      setVolumes(updated.volumes || cleaned);
+      onUpdated(updated);
+      pushToast({
+        type: "success",
+        title: "Volume mounts saved",
+        message: "Redeploy this project to attach updated persistent storage.",
+      });
+    } catch (err) {
+      setVolumesError(err instanceof Error ? err.message : "Could not save volume mounts.");
+    } finally {
+      setSavingVolumes(false);
+    }
+  };
+
   const handleDeleteProject = async () => {
     if (confirmName.trim() !== project.name || deleting) return;
     setDeleting(true);
@@ -262,103 +307,121 @@ export default function ProjectSettingsModal({
   };
 
   return (
-    <Modal
+    <SlideOverDrawer
       open={Boolean(project)}
       onClose={onClose}
       labelledBy="project-settings-modal-title"
-      className="max-w-[580px] overflow-hidden rounded-lg border border-line bg-panel"
+      className="max-w-[640px]"
     >
-      <div className="flex items-start justify-between gap-4 border-b border-line px-6 py-4">
-        <div className="min-w-0">
-          <h2 id="project-settings-modal-title" className="truncate text-[15px] font-medium text-fg">
-            {project.name} Settings
-          </h2>
-          <p className="mt-1 truncate font-mono text-[12px] text-dim">{project.repoUrl}</p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {onOpenFullDetails ? (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenFullDetails(project);
-              }}
-              className="btn-ghost h-8 px-2.5 text-[12px]"
+      <div className="flex h-full flex-col">
+        <div className="flex items-start justify-between gap-4 border-b border-line bg-chrome px-6 py-4">
+          <div className="min-w-0">
+            <h2
+              id="project-settings-modal-title"
+              className="truncate text-[15px] font-semibold tracking-tight text-fg"
             >
-              Overview
-              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+              {project.name} Settings
+            </h2>
+            <p className="mt-1 truncate font-mono text-[11.5px] text-dim">{project.repoUrl}</p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {onOpenFullDetails ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenFullDetails(project);
+                }}
+                className="btn-ghost h-8 px-2.5 text-[12px]"
+              >
+                Overview
+                <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </button>
+            ) : null}
+            <button type="button" onClick={onClose} className="icon-btn h-8 w-8" aria-label="Close">
+              <X className="h-4 w-4" strokeWidth={1.75} />
             </button>
-          ) : null}
-          <button type="button" onClick={onClose} className="icon-btn h-8 w-8" aria-label="Close">
-            <X className="h-4 w-4" strokeWidth={1.5} />
+          </div>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Project settings sections"
+          className="flex flex-wrap items-center gap-5 border-b border-line bg-chrome px-6"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "domain"}
+            onClick={() => setTab("domain")}
+            className={`relative -mb-px inline-flex h-10 items-center gap-1.5 border-b-2 text-[12px] font-medium transition-colors duration-150 ${
+              tab === "domain"
+                ? "border-[#fafafa] text-fg"
+                : "border-transparent text-muted hover:text-fg"
+            }`}
+          >
+            <Globe className="h-[15px] w-[15px]" strokeWidth={1.75} />
+            Domain
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "env"}
+            onClick={() => setTab("env")}
+            className={`relative -mb-px inline-flex h-10 items-center gap-1.5 border-b-2 text-[12px] font-medium transition-colors duration-150 ${
+              tab === "env"
+                ? "border-[#fafafa] text-fg"
+                : "border-transparent text-muted hover:text-fg"
+            }`}
+          >
+            <KeyRound className="h-[15px] w-[15px]" strokeWidth={1.75} />
+            Env
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "volumes"}
+            onClick={() => setTab("volumes")}
+            className={`relative -mb-px inline-flex h-10 items-center gap-1.5 border-b-2 text-[12px] font-medium transition-colors duration-150 ${
+              tab === "volumes"
+                ? "border-[#fafafa] text-fg"
+                : "border-transparent text-muted hover:text-fg"
+            }`}
+          >
+            <HardDrive className="h-[15px] w-[15px]" strokeWidth={1.75} />
+            Volumes
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "webhooks"}
+            onClick={() => setTab("webhooks")}
+            className={`relative -mb-px inline-flex h-10 items-center gap-1.5 border-b-2 text-[12px] font-medium transition-colors duration-150 ${
+              tab === "webhooks"
+                ? "border-[#fafafa] text-fg"
+                : "border-transparent text-muted hover:text-fg"
+            }`}
+          >
+            <Webhook className="h-[15px] w-[15px]" strokeWidth={1.75} />
+            Webhooks
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "danger"}
+            onClick={() => setTab("danger")}
+            className={`relative -mb-px inline-flex h-10 items-center gap-1.5 border-b-2 text-[12px] font-medium transition-colors duration-150 ${
+              tab === "danger"
+                ? "border-danger text-danger"
+                : "border-transparent text-muted hover:text-danger"
+            }`}
+          >
+            <AlertTriangle className="h-[15px] w-[15px]" strokeWidth={1.75} />
+            Danger Zone
           </button>
         </div>
-      </div>
 
-      <div
-        role="tablist"
-        aria-label="Project settings sections"
-        className="flex items-center gap-1 border-b border-line bg-white/[0.012] px-6 py-2"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "domain"}
-          onClick={() => setTab("domain")}
-          className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition ${
-            tab === "domain"
-              ? "border border-line-strong bg-raised text-fg"
-              : "border border-transparent text-muted hover:text-fg"
-          }`}
-        >
-          <Globe className="h-3.5 w-3.5" />
-          Domain
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "webhooks"}
-          onClick={() => setTab("webhooks")}
-          className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition ${
-            tab === "webhooks"
-              ? "border border-line-strong bg-raised text-fg"
-              : "border border-transparent text-muted hover:text-fg"
-          }`}
-        >
-          <Webhook className="h-3.5 w-3.5" />
-          Webhooks
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "env"}
-          onClick={() => setTab("env")}
-          className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition ${
-            tab === "env"
-              ? "border border-line-strong bg-raised text-fg"
-              : "border border-transparent text-muted hover:text-fg"
-          }`}
-        >
-          <KeyRound className="h-3.5 w-3.5" />
-          Environment Variables
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "danger"}
-          onClick={() => setTab("danger")}
-          className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition ${
-            tab === "danger"
-              ? "border border-danger/30 bg-danger/10 text-danger"
-              : "border border-transparent text-muted hover:text-danger"
-          }`}
-        >
-          <AlertTriangle className="h-3.5 w-3.5" />
-          Danger Zone
-        </button>
-      </div>
-
-      <div className="max-h-[68vh] overflow-y-auto px-6 py-5">
+        <div className="flex-1 overflow-y-auto px-6 py-5">
         {tab === "domain" ? (
           <div className="space-y-5">
             <div className="rounded-md border border-line bg-canvas p-3.5">
@@ -450,13 +513,13 @@ export default function ProjectSettingsModal({
                 onClick={() => void toggleAutoDeploy()}
                 className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 disabled:opacity-50 ${
                   autoDeploy
-                    ? "border-accent/40 bg-accent/25"
+                    ? "border-[#22c55e]/50 bg-[#22c55e]/20"
                     : "border-line-strong bg-raised"
                 }`}
               >
                 <span
                   className={`inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150 ${
-                    autoDeploy ? "translate-x-4 bg-accent" : "translate-x-0.5 bg-dim"
+                    autoDeploy ? "translate-x-4 bg-[#22c55e]" : "translate-x-0.5 bg-dim"
                   }`}
                 />
               </button>
@@ -464,26 +527,34 @@ export default function ProjectSettingsModal({
 
             <div>
               <p className="field-label">Webhook URL</p>
-              <div className="flex items-center gap-2 rounded-md border border-line bg-canvas pl-3 pr-1">
+              <div className="flex items-center gap-2 rounded-md border border-line bg-raised pl-3 pr-1">
                 <input
                   readOnly
                   value={webhookUrl}
                   aria-label="Webhook URL"
-                  className="h-9 min-w-0 flex-1 bg-transparent font-mono text-[11.5px] text-muted outline-none"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(webhookUrl);
+                    setCopiedWebhookUrl(true);
+                    pushToast({ type: "success", title: "Copied", message: "Webhook URL copied." });
+                    window.setTimeout(() => setCopiedWebhookUrl(false), 1_600);
+                  }}
+                  title="Click to copy Webhook URL"
+                  className="h-9 min-w-0 flex-1 cursor-pointer bg-transparent font-mono text-[12px] text-muted outline-none hover:text-fg"
                 />
                 <button
                   type="button"
                   onClick={() => {
                     void navigator.clipboard.writeText(webhookUrl);
                     setCopiedWebhookUrl(true);
+                    pushToast({ type: "success", title: "Copied", message: "Webhook URL copied." });
                     window.setTimeout(() => setCopiedWebhookUrl(false), 1_600);
                   }}
                   className="btn-secondary h-7 px-2.5 text-[11px]"
                 >
                   {copiedWebhookUrl ? (
-                    <Check className="h-3 w-3 text-accent" />
+                    <Check className="h-3.5 w-3.5 text-[#22c55e]" strokeWidth={1.75} />
                   ) : (
-                    <Copy className="h-3 w-3" />
+                    <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
                   )}
                   {copiedWebhookUrl ? "Copied" : "Copy"}
                 </button>
@@ -492,8 +563,8 @@ export default function ProjectSettingsModal({
 
             <div>
               <p className="field-label">Webhook Secret</p>
-              <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-line bg-canvas py-1 pl-3 pr-1.5">
-                <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-line bg-raised py-1 pl-3 pr-1.5">
+                <code className="min-w-0 flex-1 truncate font-mono text-[12px] text-fg">
                   {project.webhookSecret
                     ? showWebhookSecret
                       ? project.webhookSecret
@@ -508,9 +579,9 @@ export default function ProjectSettingsModal({
                   aria-label={showWebhookSecret ? "Hide secret" : "Reveal secret"}
                 >
                   {showWebhookSecret ? (
-                    <EyeOff className="h-3.5 w-3.5" />
+                    <EyeOff className="h-3.5 w-3.5" strokeWidth={1.75} />
                   ) : (
-                    <Eye className="h-3.5 w-3.5" />
+                    <Eye className="h-3.5 w-3.5" strokeWidth={1.75} />
                   )}
                 </button>
                 <button
@@ -520,14 +591,15 @@ export default function ProjectSettingsModal({
                     if (!project.webhookSecret) return;
                     void navigator.clipboard.writeText(project.webhookSecret);
                     setCopiedWebhookSecret(true);
+                    pushToast({ type: "success", title: "Copied", message: "Webhook secret copied." });
                     window.setTimeout(() => setCopiedWebhookSecret(false), 1_600);
                   }}
                   className="btn-secondary h-7 px-2.5 text-[11px]"
                 >
                   {copiedWebhookSecret ? (
-                    <Check className="h-3 w-3 text-accent" />
+                    <Check className="h-3.5 w-3.5 text-[#22c55e]" strokeWidth={1.75} />
                   ) : (
-                    <Copy className="h-3 w-3" />
+                    <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
                   )}
                   {copiedWebhookSecret ? "Copied" : "Copy"}
                 </button>
@@ -537,7 +609,7 @@ export default function ProjectSettingsModal({
                   disabled={rotatingSecret}
                   className="btn-ghost h-7 px-2 text-[11px]"
                 >
-                  <RefreshCw className={`h-3 w-3 ${rotatingSecret ? "animate-spin" : ""}`} />
+                  <RefreshCw className={`h-3.5 w-3.5 ${rotatingSecret ? "animate-spin" : ""}`} strokeWidth={1.75} />
                   Rotate
                 </button>
               </div>
@@ -550,7 +622,7 @@ export default function ProjectSettingsModal({
 
             {githubConnected ? (
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
-                <p className="text-[11px] text-dim">
+                <p className="text-[11.5px] text-dim">
                   Register this webhook directly via your connected GitHub account.
                 </p>
                 <button
@@ -560,9 +632,9 @@ export default function ProjectSettingsModal({
                   className="btn-primary h-8 px-3.5 text-[12px]"
                 >
                   {registeringWebhook ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
                   ) : (
-                    <Github className="h-3.5 w-3.5" />
+                    <Github className="h-3.5 w-3.5" strokeWidth={1.75} />
                   )}
                   {registeringWebhook ? "Connecting…" : "Auto-Connect to GitHub"}
                 </button>
@@ -615,10 +687,108 @@ export default function ProjectSettingsModal({
           </div>
         ) : null}
 
+        {tab === "volumes" ? (
+          <div className="space-y-4">
+            <p className="text-[12px] leading-5 text-muted">
+              Persist SQLite databases, uploads, or generated files across container rebuilds using
+              Docker <code className="font-mono text-fg">-v</code> bind mounts.
+            </p>
+
+            {volumesError ? (
+              <div className="flex items-start gap-2 rounded-md border border-danger/25 bg-danger/[0.06] px-3 py-2">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
+                <p className="text-[11.5px] text-danger/90">{volumesError}</p>
+              </div>
+            ) : null}
+
+            <div className="space-y-2">
+              {volumes.length === 0 ? (
+                <div className="rounded-md border border-dashed border-line bg-canvas px-4 py-6 text-center text-[12px] text-dim">
+                  No persistent volume mounts configured.
+                </div>
+              ) : (
+                volumes.map((mount, idx) => (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-1 gap-2 rounded-md border border-line bg-canvas p-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+                  >
+                    <input
+                      value={mount.hostPath}
+                      onChange={(e) => {
+                        setVolumesError(null);
+                        setVolumes((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, hostPath: e.target.value } : row)),
+                        );
+                      }}
+                      placeholder="Host path (e.g. /home/ubuntu/data)"
+                      className="input-field h-8 font-mono text-[11.5px]"
+                      disabled={savingVolumes}
+                    />
+                    <input
+                      value={mount.containerPath}
+                      onChange={(e) => {
+                        setVolumesError(null);
+                        setVolumes((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, containerPath: e.target.value } : row,
+                          ),
+                        );
+                      }}
+                      placeholder="Container path (e.g. /app/data)"
+                      className="input-field h-8 font-mono text-[11.5px]"
+                      disabled={savingVolumes}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVolumesError(null);
+                        setVolumes((prev) => prev.filter((_, i) => i !== idx));
+                      }}
+                      disabled={savingVolumes}
+                      className="icon-btn h-8 w-8 justify-self-end text-dim hover:text-[#ef4444]"
+                      aria-label="Remove volume mount"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+              <button
+                type="button"
+                onClick={() =>
+                  setVolumes((prev) => [...prev, { hostPath: "", containerPath: "/app/data" }])
+                }
+                disabled={savingVolumes}
+                className="btn-secondary h-8 px-3 text-[12px]"
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Add Volume
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleSaveVolumes()}
+                disabled={savingVolumes}
+                className="btn-primary h-9 px-4"
+              >
+                {savingVolumes ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
+                ) : (
+                  <Save className="h-3.5 w-3.5" strokeWidth={1.75} />
+                )}
+                {savingVolumes ? "Saving…" : "Save Volumes"}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         {tab === "danger" ? (
           <div className="space-y-4">
-            <div className="rounded-lg border border-danger/25 bg-danger/[0.045] p-4">
-              <h3 className="text-[13px] font-medium text-danger">Delete Project</h3>
+            <div className="rounded-lg border border-red-500/25 bg-red-500/[0.03] p-4">
+              <h3 className="text-[13px] font-semibold tracking-tight text-[#ef4444]">Delete Project</h3>
               <p className="mt-1 text-[12px] leading-5 text-muted">
                 This stops and removes the Docker container, deletes all build logs, environment
                 variables, workspace files, and unregisters its Caddy domain routes.
@@ -657,7 +827,8 @@ export default function ProjectSettingsModal({
             </div>
           </div>
         ) : null}
+        </div>
       </div>
-    </Modal>
+    </SlideOverDrawer>
   );
 }

@@ -192,7 +192,7 @@ export default function ProjectAnalyticsTab({ project }: { project: Project }) {
                     title={`${bucket.label}: ${bucket.requests} requests (${bucket.errors} errors)`}
                   >
                     <div
-                      className="w-full overflow-hidden rounded-t-sm bg-accent/70 transition-all group-hover:bg-accent"
+                      className="w-full overflow-hidden rounded-t-sm bg-[#fafafa]/70 transition-[height,background-color] duration-150 group-hover:bg-[#fafafa]"
                       style={{ height: `${bucket.requests > 0 ? pct : 3}%`, opacity: bucket.requests > 0 ? 1 : 0.18 }}
                     >
                       {bucket.errors > 0 ? (
@@ -279,7 +279,7 @@ export default function ProjectAnalyticsTab({ project }: { project: Project }) {
         open={scriptModalOpen}
         onClose={() => setScriptModalOpen(false)}
         labelledBy="analytics-script-title"
-        className="max-w-[560px] overflow-hidden rounded-xl border border-line bg-[#0c0d10] shadow-[0_30px_100px_rgba(0,0,0,0.7)]"
+        className="max-w-[560px] overflow-hidden rounded-lg border border-line bg-panel shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
       >
         <div>
           <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
@@ -304,8 +304,8 @@ export default function ProjectAnalyticsTab({ project }: { project: Project }) {
           <div className="space-y-4 p-5">
             <div>
               <p className="mb-1.5 text-[11px] font-medium text-muted">HTML Script Tag</p>
-              <div className="flex items-center gap-2 rounded-md border border-line bg-[#07080a] p-2.5">
-                <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[11px] text-accent">
+              <div className="flex items-center gap-2 rounded-md border border-line bg-[#050507] p-2.5">
+                <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[11px] text-fg">
                   {scriptSnippet}
                 </code>
                 <button
@@ -313,15 +313,15 @@ export default function ProjectAnalyticsTab({ project }: { project: Project }) {
                   onClick={() => void copyText(scriptSnippet, "script")}
                   className="btn-secondary h-7 shrink-0 px-2.5 text-[10.5px]"
                 >
-                  {copiedScript ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
-                  {copiedScript ? "Copied!" : "Copy"}
+                  {copiedScript ? <Check className="h-3 w-3 text-[#22c55e]" /> : <Copy className="h-3 w-3" />}
+                  {copiedScript ? "Copied" : "Copy"}
                 </button>
               </div>
             </div>
 
             <div>
               <p className="mb-1.5 text-[11px] font-medium text-muted">Tracked Reverse Proxy URL</p>
-              <div className="flex items-center gap-2 rounded-md border border-line bg-[#07080a] p-2.5">
+              <div className="flex items-center gap-2 rounded-md border border-line bg-[#050507] p-2.5">
                 <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">
                   {proxyUrl}
                 </code>
@@ -330,8 +330,8 @@ export default function ProjectAnalyticsTab({ project }: { project: Project }) {
                   onClick={() => void copyText(proxyUrl, "proxy")}
                   className="btn-secondary h-7 shrink-0 px-2.5 text-[10.5px]"
                 >
-                  {copiedProxy ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
-                  {copiedProxy ? "Copied!" : "Copy"}
+                  {copiedProxy ? <Check className="h-3 w-3 text-[#22c55e]" /> : <Copy className="h-3 w-3" />}
+                  {copiedProxy ? "Copied" : "Copy"}
                 </button>
               </div>
             </div>

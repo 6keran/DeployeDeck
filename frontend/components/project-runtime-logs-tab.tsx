@@ -5,10 +5,10 @@ import { Download, Loader2, Radio, RefreshCw, Search, Terminal } from "lucide-re
 import { api, getApiAuthToken } from "@/lib/api";
 
 function lineTone(line: string): string {
-  if (/\b(error|err|fatal|exception|unhandled|failed)\b/i.test(line)) return "text-danger";
-  if (/\b(warn|warning|deprecated)\b/i.test(line)) return "text-warn";
-  if (/\b(listening|ready|started|connected|healthy|200)\b/i.test(line)) return "text-accent";
-  return "text-[#c4c6d0]";
+  if (/\b(error|err|fatal|exception|unhandled|failed)\b/i.test(line)) return "text-[#ef4444]";
+  if (/\b(warn|warning|deprecated)\b/i.test(line)) return "text-[#eab308]";
+  if (/\b(listening|ready|started|connected|healthy|200)\b/i.test(line)) return "text-[#22c55e]";
+  return "text-[#d4d4d8]";
 }
 
 export default function ProjectRuntimeLogsTab({ projectId }: { projectId: number }) {
@@ -206,25 +206,25 @@ export default function ProjectRuntimeLogsTab({ projectId }: { projectId: number
 
       <div
         ref={scrollRef}
-        className="h-[440px] overflow-y-auto bg-[#07080a] p-3 font-mono text-[11px] leading-[1.65]"
+        className="h-[440px] overflow-y-auto bg-[#050507] p-3 font-mono text-[12.5px] leading-[1.6]"
       >
         {loading && lines.length === 0 ? (
           <div className="flex h-full items-center justify-center gap-2 text-dim">
-            <Loader2 className="h-4 w-4 animate-spin text-accent" />
+            <Loader2 className="h-4 w-4 animate-spin text-fg" strokeWidth={1.75} />
             <span>Reading docker logs...</span>
           </div>
         ) : !exists ? (
-          <div className="flex h-full items-center justify-center text-[11.5px] text-dim">
+          <div className="flex h-full items-center justify-center text-[12px] text-dim">
             Deploy this project first to stream live container runtime logs.
           </div>
         ) : lines.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-[11.5px] text-dim">
+          <div className="flex h-full items-center justify-center text-[12px] text-dim">
             {rawLogs ? "No runtime log lines match your filter." : "Container has not emitted any logs yet."}
           </div>
         ) : (
           lines.map((line, index) => (
-            <div key={`${index}-${line.slice(0, 20)}`} className="flex gap-3 px-1 hover:bg-white/[0.02]">
-              <span className="w-7 shrink-0 select-none text-right text-[10px] tabular-nums text-[#3c3f48]">
+            <div key={`${index}-${line.slice(0, 20)}`} className="flex gap-3 px-1 hover:bg-white/[0.025]">
+              <span className="w-8 shrink-0 select-none text-right text-[11px] tabular-nums text-[#71717a]">
                 {index + 1}
               </span>
               <span className={`min-w-0 flex-1 whitespace-pre-wrap break-words ${lineTone(line)}`}>

@@ -34,6 +34,28 @@ export interface ServerStats {
   serverTime: string;
 }
 
+export interface VolumeMount {
+  hostPath: string;
+  containerPath: string;
+}
+
+export interface SystemMetrics {
+  hostname: string;
+  cpuPercent: number;
+  cpuCount: number;
+  ramUsed: number;
+  ramTotal: number;
+  ramPercent: number;
+  diskUsed: number | null;
+  diskTotal: number | null;
+  diskFree: number | null;
+  diskPercent: number | null;
+  runningContainers: number;
+  dockerAvailable: boolean;
+  uptime: number;
+  serverTime: string;
+}
+
 export interface Project {
   id: number;
   name: string;
@@ -48,6 +70,7 @@ export interface Project {
   restartPolicy: string;
   useBuildCache: boolean;
   autoDeploy: boolean;
+  volumes: VolumeMount[];
   webhookSecret: string | null;
   framework: string | null;
   detectedFramework: string | null;
@@ -189,6 +212,7 @@ export interface UpdateProjectPayload {
   restartPolicy?: string;
   useBuildCache?: boolean;
   autoDeploy?: boolean;
+  volumes?: VolumeMount[];
   healthCheckPath?: string;
   healthCheckTimeout?: number;
   customDockerfile?: string | null;
@@ -335,4 +359,5 @@ export interface CreateProjectPayload {
   customDockerfile?: string | null;
   customDomain?: string | null;
   envVars?: EnvVar[];
+  volumes?: VolumeMount[];
 }

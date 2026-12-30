@@ -1,19 +1,36 @@
 "use client";
 
-import { ExternalLink, Loader2, Rocket, ScrollText, Settings } from "lucide-react";
+import { useState } from "react";
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  GitBranch,
+  GitCommitHorizontal,
+  Loader2,
+  Rocket,
+  RotateCw,
+  ScrollText,
+  Settings,
+  Square,
+} from "lucide-react";
 import { resolveProjectLiveUrls } from "@/lib/api";
-import { timeAgo } from "@/lib/format";
+import { shortSha, timeAgo } from "@/lib/format";
 import type { Deployment, Project } from "@/lib/types";
 import StatusBadge from "./status-badge";
+import { useToast } from "./toast-provider";
 
 interface ProjectCardProps {
   project: Project;
   activeDeployment: Deployment | null;
   deploying: boolean;
+  actionBusy?: "restart" | "stop" | null;
   selectMode: boolean;
   selected: boolean;
   onToggleSelect: (projectId: number) => void;
   onDeploy: (project: Project) => void;
+  onRestart?: (project: Project) => void;
+  onStop?: (project: Project) => void;
   onOpenLogs: (project: Project) => void;
   onOpenSettings: (project: Project) => void;
   onSelectProject?: (project: Project) => void;
@@ -23,15 +40,25 @@ export default function ProjectCard({
   project,
   activeDeployment,
   deploying,
+  actionBusy = null,
   selectMode,
   selected,
   onToggleSelect,
   onDeploy,
+  onRestart,
+  onStop,
   onOpenLogs,
   onOpenSettings,
   onSelectProject,
 }: ProjectCardProps) {
+  const { pushToast } = useToast();
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedCommit, setCopiedCommit] = useState(false);
+  const [copiedPort, setCopiedPort] = useState(false);
+
   const building = Boolean(activeDeployment) || deploying;
+  const hasDeployment = Boolean(project.currentDeploymentId || project.currentHostPort);
+  const isStopped = project.currentDeploymentStatus === "stopped" || !project.currentHostPort;
   const badgeStatus = building
     ? "building"
     : project.currentDeploymentStatus === "success"
@@ -49,14 +76,38 @@ export default function ProjectCard({
   const portDisplay = project.currentHostPort ?? project.containerPort;
   const deployedDisplay = project.lastDeployedAt
     ? timeAgo(project.lastDeployedAt)
-    : "not deployed";
+    : "Never deployed";
+  const commitShort = project.currentCommitSha ? shortSha(project.currentCommitSha) : null;
+
+  const copyText = async (value: string, setFlag: (next: boolean) => void) => {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      const textarea = document.createElement("textarea");
+      textarea.value = value;
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand("copy");
+      document.body.removeChild(textarea);
+    }
+    setFlag(true);
+    pushToast({ type: "success", title: "Copied", message: value });
+    window.setTimeout(() => setFlag(false), 1_600);
+  };
+
+  const copyUrl = async () => {
+    if (!primaryUrl) return;
+    await copyText(primaryUrl, setCopiedUrl);
+  };
 
   return (
     <article
-      className={`flex flex-col justify-between rounded-lg border bg-panel p-4 transition-colors duration-150 ${
+      className={`flex flex-col justify-between rounded-lg border p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition-colors duration-150 ${
         selected
-          ? "border-fg bg-raised"
-          : "border-line hover:border-line-strong"
+          ? "border-[#fafafa] bg-raised"
+          : "border-line bg-panel hover:border-line-strong"
       }`}
     >
       <div>
@@ -75,12 +126,12 @@ export default function ProjectCard({
               <button
                 type="button"
                 onClick={() => onSelectProject(project)}
-                className="truncate rounded text-left text-[14px] font-semibold text-fg transition-colors duration-150 hover:text-muted"
+                className="truncate rounded text-left text-[15px] font-semibold tracking-tight text-fg transition-colors duration-150 hover:text-muted"
               >
                 {project.name}
               </button>
             ) : (
-              <h3 className="truncate text-[14px] font-semibold text-fg">
+              <h3 className="truncate text-[15px] font-semibold tracking-tight text-fg">
                 {project.name}
               </h3>
             )}
@@ -89,60 +140,159 @@ export default function ProjectCard({
           <StatusBadge status={badgeStatus} />
         </div>
 
-        <div className="mt-3 space-y-1.5">
+        <div className="mt-3 min-h-[24px]">
           {primaryUrl ? (
-            <a
-              href={primaryUrl}
-              target="_blank"
-              rel="noreferrer"
-              title={primaryUrl}
-              className="inline-flex max-w-full items-center gap-1.5 rounded font-mono text-[12px] text-muted transition-colors duration-150 hover:text-fg"
-            >
-              <span className="truncate">{primaryUrl}</span>
-              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-dim" strokeWidth={1.75} />
-            </a>
+            <div className="flex items-center gap-1.5">
+              <a
+                href={primaryUrl}
+                target="_blank"
+                rel="noreferrer"
+                title={primaryUrl}
+                className="inline-flex min-w-0 items-center gap-1.5 rounded font-mono text-[12px] text-muted transition-colors duration-150 hover:text-fg"
+              >
+                <span className="truncate">{primaryUrl.replace(/^https?:\/\//, "")}</span>
+                <ExternalLink
+                  className="h-[15px] w-[15px] shrink-0 text-dim"
+                  strokeWidth={1.75}
+                />
+              </a>
+              <button
+                type="button"
+                onClick={() => void copyUrl()}
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-transparent text-dim transition-colors duration-150 hover:border-line hover:bg-raised hover:text-fg"
+                title="Copy live URL"
+                aria-label={`Copy URL for ${project.name}`}
+              >
+                {copiedUrl ? (
+                  <Check className="h-[14px] w-[14px] text-[#22c55e]" strokeWidth={1.75} />
+                ) : (
+                  <Copy className="h-[14px] w-[14px]" strokeWidth={1.75} />
+                )}
+              </button>
+            </div>
           ) : (
             <span className="block font-mono text-[12px] text-dim">
-              Not deployed — run deploy to provision URL
+              Pending first deployment
             </span>
           )}
+        </div>
 
-          <p className="truncate font-mono text-[11px] text-dim">
-            {project.branch} · :{portDisplay} · {deployedDisplay}
-          </p>
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+          <span className="chip" title={`Branch: ${project.branch}`}>
+            <GitBranch className="h-3 w-3 text-dim" strokeWidth={1.75} />
+            <span className="max-w-[110px] truncate">{project.branch}</span>
+          </span>
+
+          {commitShort && project.currentCommitSha ? (
+            <button
+              type="button"
+              onClick={() => void copyText(project.currentCommitSha || commitShort, setCopiedCommit)}
+              className="chip cursor-pointer tabular-nums transition-colors duration-150 hover:border-line-strong hover:text-fg"
+              title={`Copy commit ${project.currentCommitSha}${project.currentCommitMessage ? ` (${project.currentCommitMessage})` : ""}`}
+            >
+              {copiedCommit ? (
+                <Check className="h-3 w-3 text-[#22c55e]" strokeWidth={1.75} />
+              ) : (
+                <GitCommitHorizontal className="h-3 w-3 text-dim" strokeWidth={1.75} />
+              )}
+              <span>{commitShort}</span>
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => void copyText(String(portDisplay), setCopiedPort)}
+            className="chip cursor-pointer tabular-nums transition-colors duration-150 hover:border-line-strong hover:text-fg"
+            title={`Copy port ${portDisplay}`}
+          >
+            {copiedPort ? <Check className="h-3 w-3 text-[#22c55e]" strokeWidth={1.75} /> : null}
+            :{portDisplay}
+          </button>
+
+          <span
+            className="chip"
+            title={project.autoDeploy ? "Auto-Deploy on Push enabled" : "Manual deploys only"}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                project.autoDeploy ? "bg-[#22c55e]" : "bg-[#71717a]"
+              }`}
+            />
+            {project.autoDeploy ? "Auto" : "Manual"}
+          </span>
+
+          <span className="ml-auto font-mono text-[11px] tabular-nums text-dim">
+            {deployedDisplay}
+          </span>
         </div>
       </div>
 
-      <div className="mt-4 flex items-center gap-2 border-t border-line pt-3">
+      <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-line pt-3.5">
         <button
           type="button"
           onClick={() => onDeploy(project)}
-          disabled={building}
+          disabled={building || Boolean(actionBusy)}
           className="btn-primary h-8 flex-1 text-[12px]"
         >
           {building ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
+            <Loader2 className="h-[15px] w-[15px] animate-spin" strokeWidth={1.75} />
           ) : (
-            <Rocket className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <Rocket className="h-[15px] w-[15px]" strokeWidth={1.75} />
           )}
           {building ? "Building…" : "Deploy"}
         </button>
 
+        {hasDeployment && onRestart ? (
+          <button
+            type="button"
+            onClick={() => onRestart(project)}
+            disabled={building || Boolean(actionBusy)}
+            className="btn-secondary h-8 px-2.5 text-[12px]"
+            title="Restart running container"
+            aria-label={`Restart ${project.name}`}
+          >
+            {actionBusy === "restart" ? (
+              <Loader2 className="h-[14px] w-[14px] animate-spin text-muted" strokeWidth={1.75} />
+            ) : (
+              <RotateCw className="h-[14px] w-[14px] text-muted" strokeWidth={1.75} />
+            )}
+            <span className="hidden sm:inline">Restart</span>
+          </button>
+        ) : null}
+
+        {hasDeployment && !isStopped && onStop ? (
+          <button
+            type="button"
+            onClick={() => onStop(project)}
+            disabled={building || Boolean(actionBusy)}
+            className="btn-secondary h-8 px-2.5 text-[12px]"
+            title="Stop container"
+            aria-label={`Stop ${project.name}`}
+          >
+            {actionBusy === "stop" ? (
+              <Loader2 className="h-[14px] w-[14px] animate-spin text-muted" strokeWidth={1.75} />
+            ) : (
+              <Square className="h-[14px] w-[14px] text-muted" strokeWidth={1.75} />
+            )}
+            <span className="hidden sm:inline">Stop</span>
+          </button>
+        ) : null}
+
         <button
           type="button"
           onClick={() => onOpenLogs(project)}
-          className="btn-secondary h-8 px-3 text-[12px]"
+          className="btn-secondary h-8 px-2.5 text-[12px]"
         >
-          <ScrollText className="h-3.5 w-3.5" strokeWidth={1.75} />
+          <ScrollText className="h-[15px] w-[15px] text-muted" strokeWidth={1.75} />
           Logs
         </button>
 
         <button
           type="button"
           onClick={() => onOpenSettings(project)}
-          className="btn-secondary h-8 px-3 text-[12px]"
+          className="btn-secondary h-8 px-2.5 text-[12px]"
         >
-          <Settings className="h-3.5 w-3.5" strokeWidth={1.75} />
+          <Settings className="h-[15px] w-[15px] text-muted" strokeWidth={1.75} />
           Settings
         </button>
       </div>
