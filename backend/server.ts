@@ -3289,9 +3289,19 @@ app.get("/", (_req, res) => {
   });
 });
 
-app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, time: nowIso() });
-});
+app.get(
+  "/api/health",
+  asyncHandler(async (_req, res) => {
+    let dockerHealthy = false;
+    try {
+      await withTimeout(docker.ping(), 2_000, "Docker ping");
+      dockerHealthy = true;
+    } catch {
+      dockerHealthy = false;
+    }
+    res.json({ ok: true, docker: dockerHealthy, time: nowIso() });
+  }),
+);
 
 // Routes: authentication
 
