@@ -5062,6 +5062,43 @@ app.get(
   }),
 );
 
+function isTransientDockerSocketError(error: unknown): boolean {
+  const candidate = error as { code?: string; cause?: { code?: string } };
+  const code = (candidate?.code || candidate?.cause?.code || "").toUpperCase();
+  if (code === "ECONNRESET") return true;
+  const msg = dockerErrorMessage(error);
+  return /socket hang up|ECONNRESET/i.test(msg);
+}
+
+async function withTransientDockerRetry<T>(operation: () => Promise<T>): Promise<T> {
+  const maxRetries = 2;
+  let attempt = 0;
+  while (true) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (attempt >= maxRetries || !isTransientDockerSocketError(error)) {
+        throw error;
+      }
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+  }
+}
+
+async function resolveContainerName(
+  container: Docker.Container,
+  fallbackId: string,
+): Promise<string> {
+  try {
+    const info = await withTimeout(container.inspect(), 1_500, "Docker inspect");
+    const cleaned = (info.Name || "").replace(/^\/+/, "").trim();
+    return cleaned || fallbackId.slice(0, 12);
+  } catch {
+    return fallbackId.slice(0, 12);
+  }
+}
+
 function handleContainerAction(
   action: "start" | "stop" | "restart",
 ): (req: Request, res: Response) => Promise<void> {
@@ -5073,24 +5110,38 @@ function handleContainerAction(
     }
 
     const container = docker.getContainer(id);
+    const containerName = await resolveContainerName(container, id);
 
     try {
-      if (action === "start") await container.start();
-      if (action === "stop") await container.stop({ t: 10 });
-      if (action === "restart") await container.restart({ t: 10 });
+      await withTransientDockerRetry(async () => {
+        if (action === "start") await container.start();
+        if (action === "stop") await container.stop({ t: 10 });
+        if (action === "restart") await container.restart({ t: 10 });
+      });
     } catch (error) {
-      const statusCode = (error as { statusCode?: number }).statusCode;
-      if (statusCode === 304) {
-        res.json({ ok: true, message: `Container is already ${action === "start" ? "running" : "stopped"}.` });
+      const dockerStatus = (error as { statusCode?: number }).statusCode;
+      if (dockerStatus === 304) {
+        res.json({
+          ok: true,
+          message: `Container ${containerName} is already ${action === "start" ? "running" : "stopped"}.`,
+        });
         return;
       }
-      if (statusCode === 404) {
-        throw new HttpError(404, `Docker container ${id.slice(0, 12)} was not found.`);
-      }
-      throw new HttpError(
-        502,
-        `Docker could not ${action} container ${id.slice(0, 12)}: ${dockerErrorMessage(error)}`,
-      );
+      const httpStatus =
+        typeof dockerStatus === "number" && dockerStatus >= 400 && dockerStatus < 600
+          ? dockerStatus
+          : 502;
+      const detail =
+        httpStatus === 404
+          ? "Container was not found."
+          : dockerErrorMessage(error);
+      console.error(`[docker] container=${id} action=${action} status=${httpStatus}: ${detail}`);
+      res.status(httpStatus).json({
+        error: `Docker ${action} failed for container ${containerName} (status ${httpStatus}): ${detail}`,
+        statusCode: httpStatus,
+        container: containerName,
+      });
+      return;
     }
 
     io.emit("containers:changed");
@@ -5114,7 +5165,10 @@ function handleContainerAction(
         // Ignore label inspection errors after stop.
       }
     }
-    res.json({ ok: true, message: `Container ${id.slice(0, 12)} ${action === "stop" ? "stopped" : `${action}ed`}.` });
+    res.json({
+      ok: true,
+      message: `Container ${containerName} ${action === "stop" ? "stopped" : `${action}ed`}.`,
+    });
   };
 }
 
@@ -5140,17 +5194,28 @@ app.delete(
       throw new HttpError(400, "Invalid container id.");
     }
 
+    const container = docker.getContainer(id);
+    const containerName = await resolveContainerName(container, id);
+
     try {
-      await docker.getContainer(id).remove({ force: true });
+      await withTransientDockerRetry(() => container.remove({ force: true }));
     } catch (error) {
-      const statusCode = (error as { statusCode?: number }).statusCode;
-      if (statusCode === 404) {
-        throw new HttpError(404, `Docker container ${id.slice(0, 12)} was not found.`);
-      }
-      throw new HttpError(
-        502,
-        `Docker could not remove container ${id.slice(0, 12)}: ${dockerErrorMessage(error)}`,
-      );
+      const dockerStatus = (error as { statusCode?: number }).statusCode;
+      const httpStatus =
+        typeof dockerStatus === "number" && dockerStatus >= 400 && dockerStatus < 600
+          ? dockerStatus
+          : 502;
+      const detail =
+        httpStatus === 404
+          ? "Container was not found."
+          : dockerErrorMessage(error);
+      console.error(`[docker] container=${id} action=delete status=${httpStatus}: ${detail}`);
+      res.status(httpStatus).json({
+        error: `Docker delete failed for container ${containerName} (status ${httpStatus}): ${detail}`,
+        statusCode: httpStatus,
+        container: containerName,
+      });
+      return;
     }
 
     db.prepare(
@@ -5159,7 +5224,7 @@ app.delete(
     ).run(id);
 
     io.emit("containers:changed");
-    res.json({ ok: true, message: `Container ${id.slice(0, 12)} deleted.` });
+    res.json({ ok: true, message: `Container ${containerName} deleted.` });
   }),
 );
 
