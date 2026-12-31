@@ -51,9 +51,9 @@ const PORT_RANGE_END = Number(process.env.PORT_RANGE_END || 8010);
 const GITHUB_TOKEN = (process.env.GITHUB_TOKEN || "").trim();
 const GITHUB_CLIENT_ID = (process.env.GITHUB_CLIENT_ID || "").trim();
 const GITHUB_CLIENT_SECRET = (process.env.GITHUB_CLIENT_SECRET || "").trim();
-const GITHUB_CALLBACK_URL = (
-  process.env.GITHUB_CALLBACK_URL || "https://ddeck.duckdns.org/api/github/callback"
-).trim();
+const GITHUB_CALLBACK_URL = (process.env.GITHUB_CALLBACK_URL || "").trim();
+// Set ENABLE_CADDY=false on hosts without Caddy; the sync is then skipped entirely.
+const ENABLE_CADDY = process.env.ENABLE_CADDY !== "false";
 const GITHUB_WEBHOOK_SECRET = (process.env.GITHUB_WEBHOOK_SECRET || "").trim();
 const KEEP_WORKSPACES = process.env.KEEP_WORKSPACES === "true";
 const GITHUB_CACHE_TTL_MS = Number(process.env.GITHUB_CACHE_TTL_MS || 60_000);
@@ -483,6 +483,7 @@ app.use("/api", (req: Request & { authUser?: AuthUser }, res, next) => {
     req.method === "OPTIONS" ||
     req.path === "/health" ||
     (req.method === "POST" && (req.path === "/auth/login" || req.path === "/auth/register")) ||
+    req.method === "GET" && req.path === "/auth/status" ||
     req.path === "/github/callback" ||
     req.path.startsWith("/webhooks/") ||
     req.path === "/analytics/collect"
@@ -1876,6 +1877,21 @@ function runCaddySync(logFn?: LogFn): Promise<{ result: CaddySyncResult; baseDom
   caddySyncQueue = caddySyncQueue
     .catch(() => undefined)
     .then(async () => {
+      if (!ENABLE_CADDY) {
+        const skippedDomain = CONFIGURED_BASE_DOMAIN || "";
+        return {
+          result: {
+            ok: true,
+            method: "skipped" as const,
+            baseDomain: skippedDomain,
+            enableHttps: ENABLE_HTTPS,
+            caddyfilePath: CADDYFILE_PATH,
+            routeCount: 0,
+            message: "Caddy sync disabled (ENABLE_CADDY=false)",
+          },
+          baseDomain: skippedDomain,
+        };
+      }
       try {
         const baseDomain = await resolveBaseDomain();
         const allProjects = db
@@ -3485,10 +3501,10 @@ function resolveGitHubFrontendRedirectOrigin(req: Request): string {
 }
 
 function createGitHubOAuthAuthorizeUrl(req: Request & { authUser?: AuthUser }): string {
-  if (!GITHUB_CLIENT_ID || !GITHUB_CLIENT_SECRET) {
+  if (!GITHUB_CLIENT_ID || !GITHUB_CLIENT_SECRET || !GITHUB_CALLBACK_URL) {
     throw new HttpError(
       400,
-      "GitHub OAuth is not configured. Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in the backend .env file.",
+      "GitHub OAuth is not configured. Set GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and GITHUB_CALLBACK_URL in the backend .env file.",
     );
   }
 
@@ -3634,7 +3650,7 @@ app.get(
 
 app.get("/api/github/status", (req: Request & { authUser?: AuthUser }, res) => {
   const conn = getGitHubConnection(githubConnectionUserId(req.authUser));
-  const oauthConfigured = Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET);
+  const oauthConfigured = Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET && GITHUB_CALLBACK_URL);
   if (!conn) {
     res.json({ connected: false, oauthConfigured });
     return;
