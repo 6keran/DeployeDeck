@@ -1,6 +1,7 @@
 import "dotenv/config";
 import express, { NextFunction, Request, Response } from "express";
 import cors from "cors";
+import rateLimit from "express-rate-limit";
 import http from "http";
 import dns from "dns";
 import os from "os";
@@ -3308,8 +3309,25 @@ app.post(
   }),
 );
 
+function createAuthRateLimiter() {
+  return rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    skipSuccessfulRequests: true,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({ error: "Too many login attempts. Try again later." });
+    },
+  });
+}
+
+const loginRateLimiter = createAuthRateLimiter();
+const registerRateLimiter = createAuthRateLimiter();
+
 app.post(
   "/api/auth/register",
+  registerRateLimiter,
   asyncHandler(async (req, res) => {
     const body = req.body as Record<string, unknown>;
     const username = String(body.username ?? body.id ?? "").trim().toLowerCase();
@@ -3382,6 +3400,7 @@ app.post(
 
 app.post(
   "/api/auth/login",
+  loginRateLimiter,
   asyncHandler(async (req, res) => {
     const body = req.body as Record<string, unknown>;
     const submittedId = String(body.id ?? body.username ?? "").trim();
