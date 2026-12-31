@@ -29,21 +29,65 @@ data/       SQLite database, deployment logs, and clone workspaces (created at r
 
 ## Verified status
 
-Checked on a clean install: backend and frontend dependencies install, `npm run typecheck` passes for both,
-`npm run build` succeeds for the frontend, and the backend starts and answers `/api/health` and
-`/api/auth/login`. Docker-dependent features (building and running containers) were not tested in that
-environment and need a real Docker host.
+Checked cleanly via CI (Node 22) and local runs: backend and frontend dependencies install,
+`npm run typecheck` passes for both, `npm run build` succeeds for the frontend, and `npm test` in
+`backend/` covers public auth status, `401` enforcement on protected routes, login `429` rate
+limiting, `/api/health` Docker ping checks, and `ENABLE_CADDY=false` skipping Caddy sync.
+
+## Testing & Verification
+
+Run the typechecks, backend test suite, and frontend production build:
+
+```bash
+# Backend typecheck and integration tests (uses node:test + tsx)
+cd backend
+npm run typecheck
+npm test
+
+# Frontend typecheck and production build
+cd ../frontend
+npm run typecheck
+npm run build
+```
+
+You can also verify login rate limiting manually against a running backend (the 6th failed attempt
+within 15 minutes returns HTTP `429`):
+
+```bash
+for i in {1..6}; do
+  curl -s -o /dev/null -w "Attempt $i -> %{http_code}\n" \
+    -X POST http://127.0.0.1:4000/api/auth/login \
+    -H "Content-Type: application/json" \
+    -d '{"id":"admin","password":"wrong-password"}'
+done
+```
+
+## Health Check Endpoint
+
+`GET /api/health` is public (no Bearer token required) and checks Docker daemon reachability via
+`docker.ping()` with a 2-second timeout without exposing internal Docker error details:
+
+```json
+{
+  "ok": true,
+  "docker": true,
+  "time": "2026-12-31T08:30:00.000Z"
+}
+```
+
+When the Docker daemon is unreachable or times out, `"docker"` is `false`.
 
 ## Requirements
 
-- Node.js 20 or newer, npm, and git.
+- Node.js 20 or newer (CI runs Node.js 22), npm, and git.
 - A Linux host (an EC2 instance works well) with Docker Engine running and the Docker CLI installed.
 - The backend user must be able to use the Docker socket (`/var/run/docker.sock`), which means being
   in the `docker` group.
 - For public subdomains with HTTPS: Caddy, a domain (or DuckDNS subdomain) pointing at the server,
   and ports 80 and 443 open.
-- Each project repository needs a `Dockerfile` at its root. The app must listen on
-  `0.0.0.0:<containerPort>` (set per project, default `3000`).
+- Projects can provide a root `Dockerfile` or custom override; when absent, DeployDeck auto-detects
+  supported stacks (Node.js, Next.js, Vite/React SPAs, Python, Go, Rust, Java, PHP, static HTML).
+  The app must listen on `0.0.0.0:<containerPort>`.
 
 ## Install
 
@@ -274,6 +318,9 @@ Frontend:
   `/api/auth/status`, `/api/auth/login`, `/api/auth/register`, the GitHub OAuth callback, `/api/webhooks/*`, and
   `/api/analytics/collect`. Registration should be disabled or protected with `REGISTRATION_CODE`
   in production. Webhooks should always have `GITHUB_WEBHOOK_SECRET` set.
+- **Login rate limit:** `POST /api/auth/login` and `POST /api/auth/register` allow at most **5 failed
+  attempts per IP per 15 minutes** (`skipSuccessfulRequests: true`). Exceeding the limit returns HTTP
+  `429` with `{"error": "Too many login attempts. Try again later."}`.
 - Set a strong `ADMIN_PASSWORD` and `JWT_SECRET`, and never commit `.env`.
 - The backend can start and delete containers through the Docker socket, which is effectively
   root-level access on the host. Run it as a dedicated user, keep `data/` readable only by that user,
