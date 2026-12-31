@@ -15,6 +15,6 @@
     "resolveJsonModule": true,
     "noUncheckedIndexedAccess": false
   },
-  "include": ["server.ts"],
+  "include": ["server.ts", "server.test.ts"],
   "exclude": ["node_modules", "dist"]
 }

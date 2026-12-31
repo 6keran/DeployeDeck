@@ -1,7 +1,7 @@
 import "dotenv/config";
 import express, { NextFunction, Request, Response } from "express";
 import cors from "cors";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import http from "http";
 import dns from "dns";
 import os from "os";
@@ -6125,13 +6125,17 @@ io.on("connection", (socket) => {
   });
 });
 
-const statsTimer = setInterval(() => {
-  if (io.engine.clientsCount === 0) return;
-  buildStats()
-    .then((stats) => io.emit("stats", stats))
-    .catch((error) => console.error("[stats] broadcast failed:", errorMessage(error)));
-}, 4_000);
-statsTimer.unref();
+const IS_TEST_ENV = process.env.NODE_ENV === "test";
+
+const statsTimer = IS_TEST_ENV
+  ? null
+  : setInterval(() => {
+      if (io.engine.clientsCount === 0) return;
+      buildStats()
+        .then((stats) => io.emit("stats", stats))
+        .catch((error) => console.error("[stats] broadcast failed:", errorMessage(error)));
+    }, 4_000);
+statsTimer?.unref();
 
 const lastKnownRunningProjects = new Map<number, string>();
 
@@ -6182,33 +6186,31 @@ async function monitorManagedContainers(): Promise<void> {
   }
 }
 
-const containerWatchTimer = setInterval(() => {
-  void monitorManagedContainers();
-}, 15_000);
-containerWatchTimer.unref();
+const containerWatchTimer = IS_TEST_ENV
+  ? null
+  : setInterval(() => {
+      void monitorManagedContainers();
+    }, 15_000);
+containerWatchTimer?.unref();
 
-httpServer.listen(PORT, HOST, () => {
-  console.log(`DeployDeck backend listening on http://${HOST}:${PORT}`);
-  console.log(`Data: ${DATA_DIR} | Docker: ${DOCKER_SOCKET}`);
-  void runCaddySync().then(({ result, baseDomain }) => {
-    console.log(
-      `[caddy] baseDomain=${baseDomain} (${result.method}): ${result.message}`,
-    );
+export { app, httpServer, db, runCaddySync };
+
+export function startServer(port = PORT, host = HOST): http.Server {
+  return httpServer.listen(port, host, () => {
+    console.log(`DeployDeck backend listening on http://${host}:${PORT}`);
+    console.log(`Data: ${DATA_DIR} | Docker: ${DOCKER_SOCKET}`);
+    void runCaddySync().then(({ result, baseDomain }) => {
+      console.log(
+        `[caddy] baseDomain=${baseDomain} (${result.method}): ${result.message}`,
+      );
+    });
   });
-});
-
-process.on("unhandledRejection", (reason) => {
-  console.error("[unhandledRejection]", reason);
-});
-
-process.on("uncaughtException", (error) => {
-  console.error("[uncaughtException]", error);
-});
+}
 
 function shutdown(signal: string): void {
   console.log(`\n${signal} received, shutting down DeployDeck...`);
-  clearInterval(statsTimer);
-  clearInterval(containerWatchTimer);
+  if (statsTimer) clearInterval(statsTimer);
+  if (containerWatchTimer) clearInterval(containerWatchTimer);
   httpServer.close(() => {
     try {
       db.close();
@@ -6220,5 +6222,17 @@ function shutdown(signal: string): void {
   setTimeout(() => process.exit(1), 8_000).unref();
 }
 
-process.on("SIGINT", () => shutdown("SIGINT"));
-process.on("SIGTERM", () => shutdown("SIGTERM"));
+if (!IS_TEST_ENV) {
+  startServer();
+
+  process.on("unhandledRejection", (reason) => {
+    console.error("[unhandledRejection]", reason);
+  });
+
+  process.on("uncaughtException", (error) => {
+    console.error("[uncaughtException]", error);
+  });
+
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+}
