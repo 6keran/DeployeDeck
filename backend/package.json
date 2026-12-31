@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "tsx watch server.ts",
     "start": "tsx server.ts",
+    "test": "node --import tsx --test server.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -16,6 +17,7 @@
     "dockerode": "^4.0.12",
     "dotenv": "^16.6.1",
     "express": "^4.22.3",
+    "express-rate-limit": "^8.7.6",
     "simple-git": "^4.3.0",
     "socket.io": "^4.8.4"
   },
